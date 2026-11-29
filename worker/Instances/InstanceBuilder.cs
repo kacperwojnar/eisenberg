@@ -8,16 +8,12 @@ namespace Eisenberg.Worker.Instances;
 
 sealed class InstanceBuilder(IServiceProvider services, IConfiguration configuration, IHttpClientFactory httpFactory, ILogger<InstanceBuilder> logger)
 {
+    /// <summary>Rebuilds every published model of the organization, saving after each one.</summary>
     public async Task BuildAsync(Guid organizationId, CancellationToken cancellationToken)
     {
         await using var scope = services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<EisenbergDb>();
-        var endpoint = configuration["FOUNDRY_ENDPOINT"];
-        var apiKey = configuration["FOUNDRY_API_KEY"];
-        var readings = await db.Files
-            .Where(file => file.OrganizationId == organizationId && file.Reading != null && file.Reading != "")
-            .Select(file => new { file.Id, file.OriginalFileName, file.Reading })
-            .ToListAsync(cancellationToken);
+        var readings = await ReadingsAsync(db, organizationId, cancellationToken);
         if (readings.Count == 0)
         {
             var generated = await db.Instances.Where(instance => instance.OrganizationId == organizationId && instance.Generated).ToListAsync(cancellationToken);
@@ -34,24 +30,62 @@ sealed class InstanceBuilder(IServiceProvider services, IConfiguration configura
             .Distinct()
             .ToListAsync(cancellationToken);
 
-        if (string.IsNullOrWhiteSpace(endpoint) || string.IsNullOrWhiteSpace(apiKey))
-        {
-            foreach (var modelId in modelIds)
-                await BuildLocalAsync(db, organizationId, modelId, readings.Select(file => (file.Id, file.OriginalFileName, file.Reading!)).ToList(), cancellationToken);
-            return;
-        }
-
-        var deployment = string.IsNullOrWhiteSpace(configuration["FOUNDRY_CHAT_DEPLOYMENT"]) ? "claude-haiku-5-5" : configuration["FOUNDRY_CHAT_DEPLOYMENT"]!;
-        var http = httpFactory.CreateClient("interpretation");
-        var model = ChatModels.Create(http, endpoint, apiKey, deployment);
+        var model = ChatModel();
         foreach (var modelId in modelIds)
-            await BuildModelAsync(db, model, organizationId, modelId, readings.Select(file => (file.Id, file.OriginalFileName, file.Reading!)).ToList(), cancellationToken);
+        {
+            if (model is null)
+                await BuildLocalAsync(db, organizationId, modelId, readings, cancellationToken);
+            else
+                await BuildModelAsync(db, model, organizationId, modelId, readings, cancellationToken);
+            await db.SaveChangesAsync(cancellationToken);
+        }
     }
 
-    private async Task BuildModelAsync(EisenbergDb db, IChatModel model, Guid organizationId, Guid modelId, List<(Guid Id, string Name, string Text)> readings, CancellationToken cancellationToken)
+    /// <summary>
+    /// Replaces the generated records of one organization for one model on <paramref name="db"/>
+    /// without saving, so the caller can commit them together with its own bookkeeping. Running it
+    /// twice gives the same set of records, because the generated ones are replaced, not added to.
+    /// </summary>
+    public async Task StageRebuildAsync(EisenbergDb db, Guid organizationId, Guid modelId, CancellationToken cancellationToken)
+    {
+        var readings = await ReadingsAsync(db, organizationId, cancellationToken);
+        if (readings.Count == 0)
+        {
+            var generated = await db.Instances.Where(instance => instance.OrganizationId == organizationId && instance.ModelId == modelId && instance.Generated).ToListAsync(cancellationToken);
+            db.Instances.RemoveRange(generated);
+            return;
+        }
+        var model = ChatModel();
+        if (model is null)
+            await BuildLocalAsync(db, organizationId, modelId, readings, cancellationToken);
+        else if (!await BuildModelAsync(db, model, organizationId, modelId, readings, cancellationToken))
+            throw new InvalidOperationException("The record builder returned no records.");
+    }
+
+    private static async Task<List<(Guid Id, string Name, string Text)>> ReadingsAsync(EisenbergDb db, Guid organizationId, CancellationToken cancellationToken)
+    {
+        var rows = await db.Files
+            .Where(file => file.OrganizationId == organizationId && file.Reading != null && file.Reading != "")
+            .Select(file => new { file.Id, file.OriginalFileName, file.Reading })
+            .ToListAsync(cancellationToken);
+        return rows.Select(file => (file.Id, file.OriginalFileName, file.Reading!)).ToList();
+    }
+
+    private IChatModel? ChatModel()
+    {
+        var endpoint = configuration["FOUNDRY_ENDPOINT"];
+        var apiKey = configuration["FOUNDRY_API_KEY"];
+        if (string.IsNullOrWhiteSpace(endpoint) || string.IsNullOrWhiteSpace(apiKey))
+            return null;
+        var deployment = string.IsNullOrWhiteSpace(configuration["FOUNDRY_CHAT_DEPLOYMENT"]) ? "claude-haiku-5-5" : configuration["FOUNDRY_CHAT_DEPLOYMENT"]!;
+        var http = httpFactory.CreateClient("interpretation");
+        return ChatModels.Create(http, endpoint, apiKey, deployment);
+    }
+
+    private async Task<bool> BuildModelAsync(EisenbergDb db, IChatModel model, Guid organizationId, Guid modelId, List<(Guid Id, string Name, string Text)> readings, CancellationToken cancellationToken)
     {
         var version = await db.ModelVersions.SingleOrDefaultAsync(item => item.Id == modelId, cancellationToken);
-        if (version is null) return;
+        if (version is null) return true;
         var lists = await db.ChoiceLists.Where(list => list.ModelId == modelId).ToListAsync(cancellationToken);
         var documents = new JsonArray();
         var remaining = 120_000;
@@ -86,7 +120,7 @@ sealed class InstanceBuilder(IServiceProvider services, IConfiguration configura
         if (answer is null)
         {
             logger.LogWarning("Instance builder returned no instances for model {ModelId}", modelId);
-            return;
+            return false;
         }
 
         var runtime = FormRuntime.Parse(version.ModelJson, lists.Select(list => (list.Id.ToString(), list.IsComplete, list.ChoicesJson)));
@@ -121,7 +155,7 @@ sealed class InstanceBuilder(IServiceProvider services, IConfiguration configura
                 UpdatedAt = now
             });
         }
-        await db.SaveChangesAsync(cancellationToken);
+        return true;
     }
 
     private async Task BuildLocalAsync(EisenbergDb db, Guid organizationId, Guid modelId, List<(Guid Id, string Name, string Text)> readings, CancellationToken cancellationToken)
@@ -167,8 +201,7 @@ sealed class InstanceBuilder(IServiceProvider services, IConfiguration configura
                 UpdatedAt = now
             });
         }
-        await db.SaveChangesAsync(cancellationToken);
-        logger.LogInformation("Local extractor stored {Count} records for model {ModelId}", built.Count, modelId);
+        logger.LogInformation("Local extractor built {Count} records for model {ModelId}", built.Count, modelId);
     }
 
     private const string System = """

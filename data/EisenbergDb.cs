@@ -20,6 +20,8 @@ public sealed class EisenbergDb(DbContextOptions<EisenbergDb> options) : DbConte
     public DbSet<FormPublication> FormPublications => Set<FormPublication>();
     public DbSet<RunArtifact> RunArtifacts => Set<RunArtifact>();
     public DbSet<FormInstance> Instances => Set<FormInstance>();
+    public DbSet<OutboxMessage> Outbox => Set<OutboxMessage>();
+    public DbSet<RecordRebuild> RecordRebuilds => Set<RecordRebuild>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -61,6 +63,12 @@ public sealed class EisenbergDb(DbContextOptions<EisenbergDb> options) : DbConte
         modelBuilder.Entity<FormInstance>().Property(i => i.SourcesJson).HasColumnType("jsonb");
         modelBuilder.Entity<FormInstance>().HasIndex(i => new { i.OrganizationId, i.ModelId });
         modelBuilder.Entity<FormChangeReport>().HasIndex(r => r.HandledAt);
+        modelBuilder.Entity<OutboxMessage>().ToTable("OutboxMessages");
+        modelBuilder.Entity<OutboxMessage>().Property(m => m.PayloadJson).HasColumnType("jsonb");
+        modelBuilder.Entity<OutboxMessage>().HasIndex(m => new { m.SentAt, m.NextAttemptAt });
+        modelBuilder.Entity<RecordRebuild>().HasKey(r => r.RequestId);
+        modelBuilder.Entity<RecordRebuild>().Property(r => r.Version).IsConcurrencyToken();
+        modelBuilder.Entity<RecordRebuild>().HasIndex(r => new { r.OrganizationId, r.ModelId });
     }
 }
 

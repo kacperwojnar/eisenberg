@@ -239,29 +239,27 @@ static class FormEndpoints
             return Results.NoContent();
         });
 
-        app.MapPost("/admin/models/{id:guid}/publish", async (Guid id, PublishBody body, HttpContext http, EisenbergDb db, QueuePublisher publisher) =>
+        app.MapPost("/admin/models/{id:guid}/publish", async (Guid id, PublishBody body, HttpContext http, EisenbergDb db, OutboxSignal outbox) =>
         {
             if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var model = await db.ModelVersions.SingleOrDefaultAsync(m => m.Id == id);
             if (model is null) return Results.NotFound();
-            if (body.OrganizationIds.Length == 0) return Results.BadRequest("Choose at least one organization.");
+            var organizationIds = body.OrganizationIds.Distinct().ToArray();
+            if (organizationIds.Length == 0) return Results.BadRequest("Choose at least one organization.");
+            var known = await db.Organizations.CountAsync(o => organizationIds.Contains(o.Id));
+            if (known != organizationIds.Length) return Results.BadRequest("An organization does not exist.");
             var form = await db.Forms.Include(f => f.Publications).SingleAsync(f => f.Id == model.FormId);
+            var now = DateTimeOffset.UtcNow;
             model.Status = ModelStatus.Published;
-            model.PublishedAt ??= DateTimeOffset.UtcNow;
+            model.PublishedAt ??= now;
             form.PublishedModelId = model.Id;
             db.FormPublications.RemoveRange(form.Publications);
-            foreach (var organizationId in body.OrganizationIds.Distinct())
+            foreach (var organizationId in organizationIds)
                 db.FormPublications.Add(new FormPublication { FormId = form.Id, OrganizationId = organizationId });
+            // The rebuild requests commit with the publication, so a crash after this save cannot lose them.
+            db.Outbox.AddRange(Outbox.RecordsRebuilds(form.Id, model.Id, organizationIds, now));
             await db.SaveChangesAsync();
-            if (publisher.IsConnected)
-            {
-                var files = await db.Files
-                    .Where(file => body.OrganizationIds.Contains(file.OrganizationId) && file.Reading != null && file.Reading != "")
-                    .Select(file => new { file.Id, file.OrganizationId })
-                    .ToListAsync();
-                foreach (var fileId in files.GroupBy(file => file.OrganizationId).Select(group => group.First().Id))
-                    publisher.PublishFileUploaded(fileId);
-            }
+            outbox.Wake();
             return Results.NoContent();
         });
     }

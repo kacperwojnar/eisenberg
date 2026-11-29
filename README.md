@@ -176,18 +176,19 @@ flowchart LR
     Worker --> Browser
 ```
 
-RabbitMQ carries only two kinds of message.
+RabbitMQ carries three kinds of message.
 
 | Queue | Meaning |
 |---|---|
 | `file-uploaded` | A file was stored. The worker should read it and rebuild records. |
 | `form-interpretation-requested` | The admin started an interpretation. The worker should open the form. |
+| `organization-records-rebuild-requested` | A model was published to an organization. The worker should rebuild that organization's records for the model. It goes through the outbox (decision 23). |
 
 ## What each part owns
 
 **`web`** is Next.js and React, in English. The admin panel is the overview of work that is waiting, organizations, users, forms, reports, and document reading. The user panel is documents, records, filled forms, and settings. A form page shows the run, the live view while a sign-in is waiting, the report, the screenshots, the editable draft, the choice lists, and publishing. The website does not upload files for an admin, and it does not edit or delete a filled-form note.
 
-**`api`** is ASP.NET Core on .NET 11. It owns organizations, users, memberships, settings text, file metadata, filled-form notes, settings reports, form-change reports, forms, runs, model versions, choice lists, and publications. Upload stores the bytes, inserts the row, and publishes `file-uploaded`. Starting an interpretation inserts the run and publishes `form-interpretation-requested`. The API does not open the form and does not read the document. It also exposes one chat endpoint, and only the extension may call it.
+**`api`** is ASP.NET Core on .NET 11. It owns organizations, users, memberships, settings text, file metadata, filled-form notes, settings reports, form-change reports, forms, runs, model versions, choice lists, and publications. Upload stores the bytes, inserts the row, and publishes `file-uploaded`. Starting an interpretation inserts the run and publishes `form-interpretation-requested`. Publishing a model saves the publication together with one outbox row per organization, and a dispatcher in the API sends those rows to `organization-records-rebuild-requested` until RabbitMQ confirms them. The API does not open the form and does not read the document. It also exposes one chat endpoint, and only the extension may call it.
 
 **`worker`** is the other .NET 11 process. For a file it sets the status to processing, decides from the three Content Understanding switches whether to read it, calls Content Understanding, writes Qdrant, and builds records. For an interpretation it drives the remote browser, keeps every state and every action so the pass can be repeated if the browser session dies, asks Sonnet for the model, checks the draft, and stores the report. It does not serve the website or the extension.
 

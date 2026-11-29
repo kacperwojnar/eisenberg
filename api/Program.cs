@@ -18,6 +18,8 @@ builder.Services.AddDbContext<EisenbergDb>(options =>
     options.UseNpgsql(ConnectionStrings.ToNpgsql(databaseUrl)));
 builder.Services.AddSingleton<FileStore>();
 builder.Services.AddSingleton<QueuePublisher>();
+builder.Services.AddSingleton<OutboxSignal>();
+builder.Services.AddHostedService<OutboxDispatcher>();
 builder.Services.AddHttpClient<FoundryChatClient>();
 var webOrigin = builder.Configuration["WEB_ORIGIN"]?.Trim().TrimEnd('/');
 builder.Services.AddCors(options =>
@@ -895,7 +897,10 @@ sealed class QueuePublisher : IDisposable
     private const string InterpretationRequested = "form-interpretation-requested";
     private readonly IConnection? _connection;
     private readonly IModel? _channel;
+    private readonly IModel? _confirmChannel;
     private readonly object _gate = new();
+    private readonly object _confirmGate = new();
+    private static readonly TimeSpan ConfirmTimeout = TimeSpan.FromSeconds(10);
 
     public QueuePublisher(IConfiguration configuration)
     {
@@ -907,6 +912,10 @@ sealed class QueuePublisher : IDisposable
         _channel = _connection.CreateModel();
         _channel.QueueDeclare(FileUploaded, durable: true, exclusive: false, autoDelete: false);
         _channel.QueueDeclare(InterpretationRequested, durable: true, exclusive: false, autoDelete: false);
+        // Outbox messages go on their own channel in confirm mode, so a send counts only once the broker has it.
+        _confirmChannel = _connection.CreateModel();
+        _confirmChannel.ConfirmSelect();
+        _confirmChannel.QueueDeclare(Outbox.RecordsRebuildQueue, durable: true, exclusive: false, autoDelete: false);
     }
 
     public bool IsConnected => _channel is not null;
@@ -924,8 +933,27 @@ sealed class QueuePublisher : IDisposable
             _channel.BasicPublish("", queue, body: Encoding.UTF8.GetBytes(id.ToString()));
     }
 
+    /// <summary>Publishes a persistent message and waits for the broker to confirm it. Throws when it does not.</summary>
+    public void PublishConfirmed(string queue, Guid messageId, string json)
+    {
+        if (_confirmChannel is null)
+            throw new InvalidOperationException("RABBITMQ_URL is required.");
+        lock (_confirmGate)
+        {
+            var properties = _confirmChannel.CreateBasicProperties();
+            properties.Persistent = true;
+            properties.MessageId = messageId.ToString();
+            properties.ContentType = "application/json";
+            _confirmChannel.BasicPublish("", queue, mandatory: false, basicProperties: properties, body: Encoding.UTF8.GetBytes(json));
+            // WaitForConfirmsOrDie would close the channel; this keeps it open for the next try.
+            if (!_confirmChannel.WaitForConfirms(ConfirmTimeout, out var timedOut))
+                throw new InvalidOperationException(timedOut ? "RabbitMQ did not confirm the message in time." : "RabbitMQ refused the message.");
+        }
+    }
+
     public void Dispose()
     {
+        _confirmChannel?.Dispose();
         _channel?.Dispose();
         _connection?.Dispose();
     }

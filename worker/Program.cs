@@ -20,6 +20,7 @@ builder.Services.AddSingleton<Interpreter>();
 builder.Services.AddSingleton<InstanceBuilder>();
 builder.Services.AddHostedService<FileUploadedConsumer>();
 builder.Services.AddHostedService<InterpretationConsumer>();
+builder.Services.AddHostedService<RecordsRebuildConsumer>();
 
 var app = builder.Build();
 app.Run();
