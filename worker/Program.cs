@@ -1,12 +1,14 @@
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using Eisenberg.Contracts;
 using Eisenberg.Data;
+using Eisenberg.Data.Messaging;
+using Eisenberg.Worker;
 using Eisenberg.Worker.Instances;
 using Eisenberg.Worker.Interpretation;
+using MassTransit;
 using Microsoft.EntityFrameworkCore;
-using RabbitMQ.Client;
-using RabbitMQ.Client.Events;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.AddEnvironmentVariables();
@@ -18,48 +20,27 @@ builder.Services.AddHttpClient();
 builder.Services.AddHttpClient("interpretation", client => client.Timeout = TimeSpan.FromMinutes(6));
 builder.Services.AddSingleton<Interpreter>();
 builder.Services.AddSingleton<InstanceBuilder>();
-builder.Services.AddHostedService<FileUploadedConsumer>();
-builder.Services.AddHostedService<InterpretationConsumer>();
-builder.Services.AddHostedService<RecordsRebuildConsumer>();
+if (!EisenbergBus.IsConfigured(builder.Configuration))
+    throw new InvalidOperationException("RABBITMQ_URL is required.");
+builder.Services.AddWorkerMessaging(builder.Configuration);
 
 var app = builder.Build();
 app.Run();
 
-sealed class FileUploadedConsumer(IServiceProvider services, IConfiguration configuration, IHttpClientFactory httpFactory, InstanceBuilder instances, ILogger<FileUploadedConsumer> logger) : BackgroundService
+/// <summary>
+/// Reads a stored file and rebuilds the organization's records. A failed Content Understanding read is
+/// tried again later through a scheduled message instead of hammering the service.
+/// </summary>
+sealed class FileUploadedConsumer(IServiceProvider services, IConfiguration configuration, IHttpClientFactory httpFactory, InstanceBuilder instances, ILogger<FileUploadedConsumer> logger) : IConsumer<FileUploaded>
 {
-    protected override Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        var url = configuration["RABBITMQ_URL"]
-            ?? throw new InvalidOperationException("RABBITMQ_URL is required.");
-        var factory = new ConnectionFactory { Uri = new Uri(url), DispatchConsumersAsync = true };
-        var connection = factory.CreateConnection();
-        var channel = connection.CreateModel();
-        channel.QueueDeclare("file-uploaded", durable: true, exclusive: false, autoDelete: false);
-        var consumer = new AsyncEventingBasicConsumer(channel);
-        consumer.Received += async (_, delivery) =>
-        {
-            try
-            {
-                var id = Guid.Parse(Encoding.UTF8.GetString(delivery.Body.Span));
-                await HandleAsync(id, stoppingToken);
-                channel.BasicAck(delivery.DeliveryTag, false);
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(ex, "file-uploaded failed");
-                channel.BasicNack(delivery.DeliveryTag, false, false);
-            }
-        };
-        channel.BasicConsume("file-uploaded", autoAck: false, consumer);
-        stoppingToken.Register(() =>
-        {
-            channel.Dispose();
-            connection.Dispose();
-        });
-        return Task.Delay(Timeout.Infinite, stoppingToken);
-    }
+    public const int MaxReadAttempts = 3;
 
-    private async Task HandleAsync(Guid fileId, CancellationToken cancellationToken)
+    public Task Consume(ConsumeContext<FileUploaded> context) => HandleAsync(context, context.Message.FileId, context.CancellationToken);
+
+    private TimeSpan ReadRetryDelay() =>
+        TimeSpan.FromMinutes(double.TryParse(configuration["FILE_READ_RETRY_MINUTES"], out var minutes) && minutes > 0 ? minutes : 60);
+
+    private async Task HandleAsync(ConsumeContext<FileUploaded> context, Guid fileId, CancellationToken cancellationToken)
     {
         await using var scope = services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<EisenbergDb>();
@@ -87,7 +68,22 @@ sealed class FileUploadedConsumer(IServiceProvider services, IConfiguration conf
                     return;
                 }
                 if (ContentUnderstandingConfigured())
-                    file.Reading = await ReadAsync(file.StorageLocation, cancellationToken);
+                {
+                    try
+                    {
+                        file.Reading = await ReadAsync(file.StorageLocation, cancellationToken);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException && context.Message.Attempt < MaxReadAttempts)
+                    {
+                        var delay = ReadRetryDelay();
+                        logger.LogWarning(ex, "Reading {FileId} failed (attempt {Attempt}); trying again in {Delay}", fileId, context.Message.Attempt, delay);
+                        file.Status = "stored";
+                        file.StatusText = $"Reading failed ({Short(ex.Message)}). Trying again at {DateTimeOffset.UtcNow + delay:HH:mm} UTC, attempt {context.Message.Attempt + 1} of {MaxReadAttempts}.";
+                        await db.SaveChangesAsync(cancellationToken);
+                        await context.SchedulePublish(delay, new FileUploaded(fileId, context.Message.Attempt + 1), cancellationToken);
+                        return;
+                    }
+                }
                 else
                 {
                     file.Reading = await TryLocalTextAsync(file, cancellationToken);
@@ -116,9 +112,11 @@ sealed class FileUploadedConsumer(IServiceProvider services, IConfiguration conf
                     : "Read. Indexing did not run because Foundry or Qdrant is not connected.";
             }
             await db.SaveChangesAsync(cancellationToken);
-            await instances.BuildAsync(file.OrganizationId, cancellationToken);
+            var rebuilt = await instances.BuildAsync(file.OrganizationId, cancellationToken);
+            foreach (var model in rebuilt)
+                await context.Publish(new OrganizationRecordsRebuilt(Guid.NewGuid(), file.OrganizationId, model.FormId, model.ModelId, RebuildStatus.Done, model.Count), cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogError(ex, "Processing {FileId} failed", fileId);
             file.Status = "failed";
@@ -126,6 +124,8 @@ sealed class FileUploadedConsumer(IServiceProvider services, IConfiguration conf
             await db.SaveChangesAsync(cancellationToken);
         }
     }
+
+    private static string Short(string text) => text.Length > 120 ? text[..120] : text;
 
     private async Task<string?> TryLocalTextAsync(StoredFile file, CancellationToken cancellationToken)
     {

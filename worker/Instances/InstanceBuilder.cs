@@ -8,8 +8,10 @@ namespace Eisenberg.Worker.Instances;
 
 sealed class InstanceBuilder(IServiceProvider services, IConfiguration configuration, IHttpClientFactory httpFactory, ILogger<InstanceBuilder> logger)
 {
+    public sealed record Rebuilt(Guid FormId, Guid ModelId, int Count);
+
     /// <summary>Rebuilds every published model of the organization, saving after each one.</summary>
-    public async Task BuildAsync(Guid organizationId, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<Rebuilt>> BuildAsync(Guid organizationId, CancellationToken cancellationToken)
     {
         await using var scope = services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<EisenbergDb>();
@@ -19,27 +21,34 @@ sealed class InstanceBuilder(IServiceProvider services, IConfiguration configura
             var generated = await db.Instances.Where(instance => instance.OrganizationId == organizationId && instance.Generated).ToListAsync(cancellationToken);
             db.Instances.RemoveRange(generated);
             await db.SaveChangesAsync(cancellationToken);
-            return;
+            return [];
         }
 
-        var modelIds = await db.FormPublications
+        var published = await db.FormPublications
             .Where(publication => publication.OrganizationId == organizationId)
-            .Join(db.Forms, publication => publication.FormId, form => form.Id, (publication, form) => form.PublishedModelId)
-            .Where(id => id != null)
-            .Select(id => id!.Value)
-            .Distinct()
+            .Join(db.Forms, publication => publication.FormId, form => form.Id, (publication, form) => new { FormId = form.Id, form.PublishedModelId })
+            .Where(row => row.PublishedModelId != null)
             .ToListAsync(cancellationToken);
 
         var model = ChatModel();
-        foreach (var modelId in modelIds)
+        var rebuilt = new List<Rebuilt>();
+        foreach (var row in published.DistinctBy(row => row.PublishedModelId))
         {
+            var modelId = row.PublishedModelId!.Value;
             if (model is null)
                 await BuildLocalAsync(db, organizationId, modelId, readings, cancellationToken);
             else
                 await BuildModelAsync(db, model, organizationId, modelId, readings, cancellationToken);
+            var count = Staged(db, organizationId, modelId);
             await db.SaveChangesAsync(cancellationToken);
+            rebuilt.Add(new Rebuilt(row.FormId, modelId, count));
         }
+        return rebuilt;
     }
+
+    /// <summary>How many records for this organization and model are waiting to be inserted.</summary>
+    public static int Staged(EisenbergDb db, Guid organizationId, Guid modelId) =>
+        db.ChangeTracker.Entries<FormInstance>().Count(entry => entry.State == EntityState.Added && entry.Entity.OrganizationId == organizationId && entry.Entity.ModelId == modelId);
 
     /// <summary>
     /// Replaces the generated records of one organization for one model on <paramref name="db"/>

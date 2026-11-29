@@ -100,14 +100,21 @@ fill.addEventListener("click", async () => {
     const planResponse = await fetch(await apiBase() + "/form-instances/" + selected.id + "/fill-plan", {
       headers: await authHeaders(false)
     });
+    if (planResponse.status === 423) {
+      // The admin is reinterpreting this form after a reported change. Filling waits for the new model.
+      const frozen = await planResponse.json().catch(() => ({}));
+      show(frozen.message || "This form is being updated. Filling is paused until the new model is published.");
+      return;
+    }
     const plan = planResponse.ok ? await planResponse.json() : { steps: [] };
+    const warning = plan.frozen && plan.warning ? plan.warning + "\n\n" : "";
     const labels = (plan.steps || []).map((step) => step.pageText).filter(Boolean);
     const structure = await chrome.debugger.sendCommand(target, "Runtime.evaluate", {
       expression: `(${pageHas})(${JSON.stringify(labels)})`,
       returnByValue: true
     });
     const missing = structure.result?.value || [];
-    if (labels.length > 0 && missing.length > labels.length / 2) {
+    if (!plan.frozen && labels.length > 0 && missing.length > labels.length / 2) {
       const summary = "The open page does not match the published model. Missing: " + missing.join(", ");
       show(summary);
       if (plan.formId) {
@@ -141,7 +148,7 @@ fill.addEventListener("click", async () => {
       item.status = "clicked from the screen";
     }
     const summary = (result.result?.value || []).map((item) => `${item.name}: ${item.status}`).join("\n") || "Nothing to enter.";
-    show(summary);
+    show(warning + summary);
     await fetch(await apiBase() + "/filled-forms", {
       method: "POST",
       headers: await authHeaders(true),
@@ -153,7 +160,8 @@ fill.addEventListener("click", async () => {
         instanceId: selected.id
       })
     });
-    if ((result.result?.value || []).some((item) => item.status === "not found") && plan.formId) {
+    // While the form is already being reinterpreted, another report would only repeat the open one.
+    if (!plan.frozen && (result.result?.value || []).some((item) => item.status === "not found") && plan.formId) {
       await fetch(await apiBase() + "/form-changes", {
         method: "POST",
         headers: await authHeaders(true),
@@ -291,3 +299,23 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && (changes.token || changes.devUser)) load();
 });
 load();
+
+// Records are rebuilt in the background after an upload or a new publication. Reload the list when the
+// change feed moves, unless a record is chosen and about to be filled.
+let latestChange = null;
+async function watchChanges() {
+  try {
+    const response = await fetch(await apiBase() + "/records-changes?after=" + (latestChange ?? 0), { headers: await authHeaders(false) });
+    if (!response.ok) return;
+    const body = await response.json();
+    if (latestChange !== null && body.latest > latestChange && !selected) {
+      await load();
+      show("Records were rebuilt. The list is up to date.");
+    }
+    latestChange = body.latest;
+  } catch {
+    // The API is away; the next tick tries again.
+  }
+}
+watchChanges();
+setInterval(watchChanges, 20000);

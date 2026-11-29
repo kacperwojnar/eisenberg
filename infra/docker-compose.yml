@@ -16,7 +16,8 @@ services:
       retries: 20
 
   rabbitmq:
-    image: rabbitmq:4-management
+    build:
+      context: rabbitmq
     environment:
       RABBITMQ_DEFAULT_USER: eisenberg
       RABBITMQ_DEFAULT_PASS: eisenberg

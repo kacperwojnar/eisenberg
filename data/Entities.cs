@@ -86,6 +86,10 @@ public sealed class FormDefinition
     public string Description { get; set; } = "";
     public DateTimeOffset CreatedAt { get; set; }
     public Guid? PublishedModelId { get; set; }
+    /// <summary>Set while a reinterpretation process holds the form. See <see cref="FreezeMode"/>.</summary>
+    public Guid? FillFrozenByProcessId { get; set; }
+    public DateTimeOffset? FillFrozenAt { get; set; }
+    public string? FillFrozenMode { get; set; }
     public List<InterpretationRun> Runs { get; set; } = [];
     public List<FormPublication> Publications { get; set; } = [];
 }
@@ -114,6 +118,7 @@ public sealed class InterpretationRun
     public string StatusText { get; set; } = "";
     public string? LiveViewUrl { get; set; }
     public bool SignInConfirmed { get; set; }
+    public DateTimeOffset? WaitingForSignInSince { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? FinishedAt { get; set; }
     public int ActionCount { get; set; }

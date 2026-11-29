@@ -80,7 +80,7 @@ The user sees those records as fields, not as raw JSON. A value that the reading
 
 Filling happens only in the extension, on Chrome or Edge. The user opens the form themselves. The extension does not open it. They pick one record. The extension asks the API for a fill plan: the order of fields, the text on the page, and how to find each control. It then clicks, types, and reads the page through the Chrome DevTools Protocol. If a control cannot be found in the page structure, Haiku looks at a screenshot and the extension clicks the point it returns.
 
-Before that, the extension compares the open page with the structure stored on the model. When the page no longer matches, it files a form-change report. The admin starts a new interpretation from that report. The old published model stays in use until the new one is published.
+Before that, the extension compares the open page with the structure stored on the model. When the page no longer matches, it files a form-change report. The admin starts a reinterpretation from that report. Filling that form is paused while it runs. The admin reviews the new draft and the proposed move of every organization's records, and then the new model is published and filling resumes. If the process fails, times out, or is rejected, filling resumes with the old model (decision 24).
 
 ```mermaid
 sequenceDiagram
@@ -176,21 +176,28 @@ flowchart LR
     Worker --> Browser
 ```
 
-RabbitMQ carries three kinds of message.
+Messaging is MassTransit 8.5 over RabbitMQ, with a transactional outbox in Postgres (decision 23). Every message is saved together with the change that caused it, and is then sent from the database. The main queues are listed below. Each also has a MassTransit exchange named after its message type.
 
 | Queue | Meaning |
 |---|---|
-| `file-uploaded` | A file was stored. The worker should read it and rebuild records. |
+| `file-uploaded` | A file was stored. The worker should read it and rebuild records. A failed read is tried again an hour later. |
 | `form-interpretation-requested` | The admin started an interpretation. The worker should open the form. |
-| `organization-records-rebuild-requested` | A model was published to an organization. The worker should rebuild that organization's records for the model. It goes through the outbox (decision 23). |
+| `organization-records-rebuild-requested` | A model was published to an organization. The worker should rebuild that organization's records for the model. |
+| `form-reinterpretation` | The reinterpretation process after a form-change report (decision 24): freeze filling, interpret, review, migrate records, publish, unfreeze. |
+| `propose-migration`, `apply-reinterpretation`, `unfreeze-form-fill` | The steps of that process that change data. |
+| `records-change-feed`, `records-audit` | Two listeners for a finished rebuild: the change feed the records page and the extension poll, and the audit log. |
+| `sign-in-deadline-scheduler`, `live-view-closer`, `sign-in-deadline-notifier` | The 15-minute sign-in deadline, a scheduled message with two listeners. |
+| `admin-notice`, `records-rebuild-fault` | Notices for the admin overview, and rebuilds that failed after every retry. |
+
+The broker needs the RabbitMQ delayed-message exchange plugin. `infra/rabbitmq/Dockerfile` builds a broker with the plugin, and the local Compose file uses it.
 
 ## What each part owns
 
 **`web`** is Next.js and React, in English. The admin panel is the overview of work that is waiting, organizations, users, forms, reports, and document reading. The user panel is documents, records, filled forms, and settings. A form page shows the run, the live view while a sign-in is waiting, the report, the screenshots, the editable draft, the choice lists, and publishing. The website does not upload files for an admin, and it does not edit or delete a filled-form note.
 
-**`api`** is ASP.NET Core on .NET 11. It owns organizations, users, memberships, settings text, file metadata, filled-form notes, settings reports, form-change reports, forms, runs, model versions, choice lists, and publications. Upload stores the bytes, inserts the row, and publishes `file-uploaded`. Starting an interpretation inserts the run and publishes `form-interpretation-requested`. Publishing a model saves the publication together with one outbox row per organization, and a dispatcher in the API sends those rows to `organization-records-rebuild-requested` until RabbitMQ confirms them. The API does not open the form and does not read the document. It also exposes one chat endpoint, and only the extension may call it.
+**`api`** is ASP.NET Core on .NET 11. It owns organizations, users, memberships, settings text, file metadata, filled-form notes, settings reports, form-change reports, forms, runs, model versions, choice lists, and publications. Upload stores the bytes, inserts the row, and publishes `file-uploaded`. Starting an interpretation inserts the run and publishes `form-interpretation-requested`. Publishing a model saves the publication together with one rebuild request per organization. Starting a reinterpretation from a form-change report freezes filling for that form and starts the process. The admin's review decisions are events for that process. Every publish goes through the outbox, and the API's delivery service sends it on. The API does not open the form and does not read the document. It also exposes one chat endpoint, and only the extension may call it.
 
-**`worker`** is the other .NET 11 process. For a file it sets the status to processing, decides from the three Content Understanding switches whether to read it, calls Content Understanding, writes Qdrant, and builds records. For an interpretation it drives the remote browser, keeps every state and every action so the pass can be repeated if the browser session dies, asks Sonnet for the model, checks the draft, and stores the report. It does not serve the website or the extension.
+**`worker`** is the other .NET 11 process. For a file it sets the status to processing, decides from the three Content Understanding switches whether to read it, calls Content Understanding, writes Qdrant, and builds records. For an interpretation it drives the remote browser, keeps every state and every action so the pass can be repeated if the browser session dies, asks Sonnet for the model, checks the draft, and stores the report. It also hosts the reinterpretation process and the consumers that propose and apply record migrations, rebuild records, and handle deadlines and notices. It does not serve the website or the extension.
 
 **`extension`** is Manifest V3. The user selects one record of the published model. The extension enters it into the open tab. It does not open that page, does not hold service keys, and does not start an interpretation.
 
@@ -241,7 +248,7 @@ When the endpoint or the key is empty, none of these calls are made. A plain-tex
 | Services | .NET 11 and ASP.NET Core, one container each for `api` and `worker`. |
 | Website container | The Next.js application. It is not a microservice. |
 | Database | PostgreSQL through EF Core. Neon when `DATABASE_URL` points there. A Postgres container is the local stand-in. |
-| Queue | RabbitMQ, with the .NET client. Locally it runs in Docker. |
+| Queue | RabbitMQ with the delayed-message exchange plugin, through MassTransit 8.5 with the EF Core outbox. Locally it runs in Docker. |
 | File bytes | Azure Blob Storage. A local folder until `BLOB_CONNECTION_STRING` is set. The API and the worker share that folder in the local Compose file. |
 | Reading | Azure Content Understanding, standard mode. Pro mode is not used. |
 | Search index | Qdrant. Foundry cannot write it, so the worker does. Embeddings default to `text-embedding-3-large`. |
@@ -259,7 +266,7 @@ Locally, Postgres and RabbitMQ come up with the three containers, and the develo
 docker compose -f infra/docker-compose.yml up
 ```
 
-For a real deployment, development login is off. Postgres, RabbitMQ, and the Azure services are expected to already exist. Their addresses are the environment, not this Compose file.
+For a real deployment, development login is off. Postgres, RabbitMQ (with the delayed-message exchange plugin), and the Azure services are expected to already exist. Their addresses are the environment, not this Compose file.
 
 ```text
 docker compose -f infra/docker-compose.prod.yml up

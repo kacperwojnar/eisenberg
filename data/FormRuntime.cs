@@ -78,6 +78,8 @@ public sealed class FormRuntime
         return new FormRuntime(types);
     }
 
+    public bool HasType(string name) => _types.ContainsKey(name);
+
     public IReadOnlyList<FormProperty> PropertiesOf(string typeName, string? subclassName)
     {
         var name = string.IsNullOrWhiteSpace(subclassName) ? typeName : subclassName;

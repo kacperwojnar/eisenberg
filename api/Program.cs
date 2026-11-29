@@ -2,12 +2,14 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Eisenberg.Contracts;
 using Eisenberg.Data;
+using Eisenberg.Data.Messaging;
+using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Protocols;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
-using RabbitMQ.Client;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.AddEnvironmentVariables();
@@ -17,9 +19,9 @@ var databaseUrl = builder.Configuration["DATABASE_URL"]
 builder.Services.AddDbContext<EisenbergDb>(options =>
     options.UseNpgsql(ConnectionStrings.ToNpgsql(databaseUrl)));
 builder.Services.AddSingleton<FileStore>();
-builder.Services.AddSingleton<QueuePublisher>();
-builder.Services.AddSingleton<OutboxSignal>();
-builder.Services.AddHostedService<OutboxDispatcher>();
+builder.Services.AddSingleton<Messaging>();
+// The API only publishes. Every publish goes through the EF outbox and commits with the request's save.
+builder.Services.AddEisenbergBus(builder.Configuration);
 builder.Services.AddHttpClient<FoundryChatClient>();
 var webOrigin = builder.Configuration["WEB_ORIGIN"]?.Trim().TrimEnd('/');
 builder.Services.AddCors(options =>
@@ -252,7 +254,20 @@ app.MapGet("/admin/attention", async (HttpContext http, EisenbergDb db) =>
             item.CreatedAt,
             item.Text
         });
-    return Results.Json(new { waiting, failed, settings, formChanges = changes });
+    var active = ReinterpretationStateMachine.ActiveStates;
+    var processes = (await db.Reinterpretations.AsNoTracking().Where(p => active.Contains(p.CurrentState)).OrderByDescending(p => p.CreatedAt).ToListAsync())
+        .Select(p => new
+        {
+            id = p.CorrelationId,
+            p.FormId,
+            address = forms.GetValueOrDefault(p.FormId)?.Address ?? "",
+            state = p.CurrentState,
+            freezeMode = p.FreezeMode,
+            p.CreatedAt
+        });
+    var notices = await db.AdminNotices.AsNoTracking().Where(n => n.ReadAt == null).OrderByDescending(n => n.CreatedAt).Take(20)
+        .Select(n => new { n.Id, n.Kind, n.Text, n.FormId, n.CreatedAt }).ToListAsync();
+    return Results.Json(new { waiting, failed, settings, formChanges = changes, processes, notices });
 });
 
 app.MapPut("/organizations/{id:guid}/settings", async (Guid id, TextBody body, HttpContext http, EisenbergDb db) =>
@@ -358,7 +373,7 @@ app.MapGet("/files/{id:guid}/reading", async (Guid id, HttpContext http, Eisenbe
     return Results.Json(FileReading.Body(file, instances));
 });
 
-app.MapPost("/files", async (HttpRequest request, HttpContext http, EisenbergDb db, FileStore store, QueuePublisher publisher) =>
+app.MapPost("/files", async (HttpRequest request, HttpContext http, EisenbergDb db, FileStore store, Messaging publisher, IPublishEndpoint bus) =>
 {
     var user = Current(http);
     if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -384,12 +399,12 @@ app.MapPost("/files", async (HttpRequest request, HttpContext http, EisenbergDb 
     };
     file.StorageLocation = await store.SaveAsync(file.Id, uploaded);
     db.Files.Add(file);
+    await bus.Publish(new FileUploaded(file.Id));
     await db.SaveChangesAsync();
-    publisher.PublishFileUploaded(file.Id);
     return Results.Json(new { file.Id, file.Status });
 });
 
-app.MapDelete("/files/{id:guid}", async (Guid id, HttpContext http, EisenbergDb db, FileStore store, QueuePublisher publisher) =>
+app.MapDelete("/files/{id:guid}", async (Guid id, HttpContext http, EisenbergDb db, FileStore store, Messaging publisher, IPublishEndpoint bus) =>
 {
     var user = Current(http);
     if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -406,7 +421,10 @@ app.MapDelete("/files/{id:guid}", async (Guid id, HttpContext http, EisenbergDb 
         .Select(item => (Guid?)item.Id)
         .FirstOrDefaultAsync();
     if (another is Guid fileId && publisher.IsConnected)
-        publisher.PublishFileUploaded(fileId);
+    {
+        await bus.Publish(new FileUploaded(fileId));
+        await db.SaveChangesAsync();
+    }
     else
     {
         var generated = await db.Instances.Where(instance => instance.OrganizationId == organizationId && instance.Generated).ToListAsync();
@@ -496,6 +514,7 @@ app.MapPost("/form-changes", async (FormChangeBody body, HttpContext http, Eisen
 });
 
 app.MapForms();
+app.MapReinterpretations();
 
 app.MapGet("/published-models", async (HttpContext http, EisenbergDb db) =>
 {
@@ -504,7 +523,7 @@ app.MapGet("/published-models", async (HttpContext http, EisenbergDb db) =>
     var organizationIds = user.Memberships.Select(membership => membership.OrganizationId).ToArray();
     var rows = await db.FormPublications
         .Where(publication => organizationIds.Contains(publication.OrganizationId))
-        .Join(db.Forms, publication => publication.FormId, form => form.Id, (publication, form) => new { publication.OrganizationId, form.Address, form.PublishedModelId })
+        .Join(db.Forms, publication => publication.FormId, form => form.Id, (publication, form) => new { publication.OrganizationId, form.Address, form.PublishedModelId, form.FillFrozenByProcessId, form.FillFrozenMode })
         .Where(row => row.PublishedModelId != null)
         .ToListAsync();
     var names = await db.Organizations.Where(org => organizationIds.Contains(org.Id)).ToDictionaryAsync(org => org.Id, org => org.Name);
@@ -520,6 +539,8 @@ app.MapGet("/published-models", async (HttpContext http, EisenbergDb db) =>
             organizationName = names.GetValueOrDefault(row.OrganizationId) ?? "",
             row.Address,
             modelId = row.PublishedModelId,
+            frozen = row.FillFrozenByProcessId != null,
+            freezeMode = row.FillFrozenByProcessId != null ? FreezeMode.Normalize(row.FillFrozenMode) : null,
             types = versions.TryGetValue(id, out var version)
                 ? InstanceShape.Types(version.ModelJson, lists.Where(list => list.ModelId == id))
                 : Array.Empty<object>()
@@ -631,12 +652,17 @@ app.MapGet("/form-instances/{id:guid}/fill-plan", async (Guid id, HttpContext ht
     using var valuesDocument = JsonDocument.Parse(string.IsNullOrWhiteSpace(instance.ValuesJson) ? "{}" : instance.ValuesJson);
     var values = valuesDocument.RootElement.EnumerateObject().ToDictionary(property => property.Name, property => (string?)property.Value.ToString());
     var form = await db.Forms.Where(item => item.PublishedModelId == instance.ModelId)
-        .Select(item => new { item.Id, item.Address })
+        .Select(item => new { item.Id, item.Address, item.FillFrozenByProcessId, item.FillFrozenMode })
         .FirstOrDefaultAsync();
+    var frozen = form?.FillFrozenByProcessId is not null;
+    if (frozen && FreezeMode.Normalize(form!.FillFrozenMode) == FreezeMode.Block)
+        return Results.Json(new { frozen = true, mode = FreezeMode.Block, message = Publication.BlockedText, formId = form.Id }, statusCode: StatusCodes.Status423Locked);
     return Results.Json(new
     {
         formId = form?.Id,
         address = form?.Address,
+        frozen,
+        warning = frozen ? Publication.WarnText : null,
         steps = runtime.Plan(instance.TypeName, instance.SubclassName, values)
     });
 });
@@ -891,72 +917,10 @@ sealed class FileStore
     public Task DeleteAsync(string path) => StoredFiles.DeleteAsync(_connection, path);
 }
 
-sealed class QueuePublisher : IDisposable
+/// <summary>Whether a broker is configured. Without one, published messages wait in the outbox.</summary>
+sealed class Messaging(IConfiguration configuration)
 {
-    private const string FileUploaded = "file-uploaded";
-    private const string InterpretationRequested = "form-interpretation-requested";
-    private readonly IConnection? _connection;
-    private readonly IModel? _channel;
-    private readonly IModel? _confirmChannel;
-    private readonly object _gate = new();
-    private readonly object _confirmGate = new();
-    private static readonly TimeSpan ConfirmTimeout = TimeSpan.FromSeconds(10);
-
-    public QueuePublisher(IConfiguration configuration)
-    {
-        var url = configuration["RABBITMQ_URL"];
-        if (string.IsNullOrWhiteSpace(url))
-            return;
-        var factory = new ConnectionFactory { Uri = new Uri(url) };
-        _connection = factory.CreateConnection();
-        _channel = _connection.CreateModel();
-        _channel.QueueDeclare(FileUploaded, durable: true, exclusive: false, autoDelete: false);
-        _channel.QueueDeclare(InterpretationRequested, durable: true, exclusive: false, autoDelete: false);
-        // Outbox messages go on their own channel in confirm mode, so a send counts only once the broker has it.
-        _confirmChannel = _connection.CreateModel();
-        _confirmChannel.ConfirmSelect();
-        _confirmChannel.QueueDeclare(Outbox.RecordsRebuildQueue, durable: true, exclusive: false, autoDelete: false);
-    }
-
-    public bool IsConnected => _channel is not null;
-
-    public void PublishFileUploaded(Guid fileId) => Publish(FileUploaded, fileId);
-
-    public void PublishInterpretationRequested(Guid runId) => Publish(InterpretationRequested, runId);
-
-    private void Publish(string queue, Guid id)
-    {
-        if (_channel is null)
-            throw new InvalidOperationException("RABBITMQ_URL is required.");
-        // A RabbitMQ channel must not be used from two requests at once.
-        lock (_gate)
-            _channel.BasicPublish("", queue, body: Encoding.UTF8.GetBytes(id.ToString()));
-    }
-
-    /// <summary>Publishes a persistent message and waits for the broker to confirm it. Throws when it does not.</summary>
-    public void PublishConfirmed(string queue, Guid messageId, string json)
-    {
-        if (_confirmChannel is null)
-            throw new InvalidOperationException("RABBITMQ_URL is required.");
-        lock (_confirmGate)
-        {
-            var properties = _confirmChannel.CreateBasicProperties();
-            properties.Persistent = true;
-            properties.MessageId = messageId.ToString();
-            properties.ContentType = "application/json";
-            _confirmChannel.BasicPublish("", queue, mandatory: false, basicProperties: properties, body: Encoding.UTF8.GetBytes(json));
-            // WaitForConfirmsOrDie would close the channel; this keeps it open for the next try.
-            if (!_confirmChannel.WaitForConfirms(ConfirmTimeout, out var timedOut))
-                throw new InvalidOperationException(timedOut ? "RabbitMQ did not confirm the message in time." : "RabbitMQ refused the message.");
-        }
-    }
-
-    public void Dispose()
-    {
-        _confirmChannel?.Dispose();
-        _channel?.Dispose();
-        _connection?.Dispose();
-    }
+    public bool IsConnected => EisenbergBus.IsConfigured(configuration);
 }
 
 sealed class FoundryChatClient(IConfiguration configuration, HttpClient http)

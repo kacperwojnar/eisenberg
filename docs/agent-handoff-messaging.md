@@ -1,6 +1,6 @@
 # Agent handoff: product context and messaging patterns
 
-This note is for another agent picking up the repo cold. It explains what eisenberg is, what already exists, and three concrete product features that would justify **transactional outbox**, **sagas**, and **MassTransit**. The **outbox** (4.1) is built: publishing a model rebuilds each organization's records through it (decision 23). **Sagas** and **MassTransit** are **not** in the code. Do not add them unless the features in 4.2 and 4.3 are being built.
+This note is for another agent picking up the repo cold. It explains what eisenberg is, what exists, and the three messaging patterns the product now uses: a **transactional outbox**, a **saga**, and **MassTransit**. All three are built (decisions 23 to 26 in `docs/decisions.md`). Sections 4.1 to 4.3 keep the product reasoning, and each one opens with what was built.
 
 Read first: [`README.md`](../README.md), [`docs/decisions.md`](decisions.md), [`docs/form-model-specification.md`](form-model-specification.md). Product intent lives in [`docs/product-plan.md`](product-plan.md).
 
@@ -58,15 +58,22 @@ Monorepo. One solution: `eisenberg.slnx`.
 - **web** and **extension** call **api** only. They never hold Foundry, Blob, Qdrant, RabbitMQ, or Playwright keys.
 - **api** and **worker** share one Postgres schema via `data`.
 - **worker** alone talks to Content Understanding, Qdrant, Foundry models, and the Playwright workspace.
-- **RabbitMQ** today carries three queues:
+- **RabbitMQ** is driven through **MassTransit 8.5** (Apache 2.0; v9 needs a paid license) from both `api` and `worker`. The broker needs the delayed-message exchange plugin (`infra/rabbitmq/Dockerfile`).
+- Contracts: `data/Messaging/Contracts.cs`. Bus setup shared by both services: `data/Messaging/EisenbergBus.cs`. Worker endpoints and retry policy: `worker/WorkerMessaging.cs`.
+- **Outbox**: MassTransit's EF Core outbox on `EisenbergDb` (`OutboxMessage`, `OutboxState`, `InboxState`). The API publishes only through it. Worker consumers that write data run inside it, except `file-uploaded` and `form-interpretation-requested`, which save as they go.
 
-| Queue | When | Meaning | Delivery |
-|---|---|---|---|
-| `file-uploaded` | After file store (or delete that should rebuild) | Worker reads the file and rebuilds records | Fire-and-forget after `SaveChanges` |
-| `form-interpretation-requested` | After admin starts a run | Worker opens the form and runs interpretation | Fire-and-forget after `SaveChanges` |
-| `organization-records-rebuild-requested` | After admin publishes a model | Worker rebuilds one org's records for that model | **Outbox**, publisher confirms, idempotent consumer |
+| Queue | Meaning |
+|---|---|
+| `file-uploaded` | Read the file, rebuild records. A failed Content Understanding read is scheduled again (1 h, 3 attempts). |
+| `form-interpretation-requested` | Claim the run, then run it in the background (`InterpretationRunner`). Long runs never hold a delivery. |
+| `organization-records-rebuild-requested` | Rebuild one org's records for one published model. Idempotent by request id; delayed redelivery 1/2/4/8 min. |
+| `form-reinterpretation` | The saga (4.2). |
+| `propose-migration`, `apply-reinterpretation`, `unfreeze-form-fill` | Saga steps that change data. |
+| `records-change-feed`, `records-audit` | Fan-out listeners of `OrganizationRecordsRebuilt`. |
+| `sign-in-deadline-scheduler`, `live-view-closer`, `sign-in-deadline-notifier` | Scheduled sign-in deadline and its two listeners. |
+| `admin-notice`, `records-rebuild-fault` | Admin notices; rebuilds that failed after every retry. |
 
-Publisher: thin `QueuePublisher` in `api` using the raw RabbitMQ .NET client. The two original queues still publish **after** `SaveChanges`. The rebuild queue goes through the outbox: `OutboxMessages` rows are written in the publish transaction, and `OutboxDispatcher` (a hosted service in `api`) sends them on a confirm-mode channel. There is no MassTransit and no saga state machine.
+Deploy note: messages left on the old raw-client queues (plain GUID bodies) are not MassTransit envelopes and land in `_skipped`/`_error`. Queued interpretation runs are re-published by the worker on start; drain or re-upload anything else before switching. The `OutboxMessages` table from the first, hand-written outbox is no longer used.
 
 ### What “done” means for the current product path
 
@@ -82,20 +89,13 @@ Decisions that lock current behavior: [`docs/decisions.md`](decisions.md). Do no
 
 ---
 
-## 3. Why MassTransit / saga are not needed yet
+## 3. Where each pattern is used, and where it is not
 
-For upload and interpretation, the messaging shape is still:
+- **Outbox** everywhere a message follows a database change. There is no publish after `SaveChanges` any more.
+- **Saga** only for the form-change process (4.2). Upload → read stays a single consumer; do not wrap it in a saga.
+- **MassTransit** for all messaging. Scheduling uses the RabbitMQ delayed-message plugin. It cannot cancel, so every scheduled message is checked against current state when it arrives (saga schedules use token ids; the sign-in deadline compares `WaitingForSignInSince`).
 
-1. API writes a row.
-2. API publishes one message to one queue.
-3. Worker consumes and does the work.
-4. If the message is lost, an operator can retry (re-upload / start a new run). There is no multi-step process spanning several durable messages with compensation.
-
-Adding MassTransit or a saga **without** the features in 4.2 and 4.3 would be ceremony. Publishing is the one flow where a lost message left the admin and the organizations out of step, and that is now covered by the outbox (4.1).
-
----
-
-## 4. Proposed features that make the three patterns necessary
+## 4. The features that made the three patterns necessary
 
 Build in this order if product asks for reliability and multi-step publish/reinterpret flows:
 
@@ -109,15 +109,10 @@ The sections below are the product proposals, tied to real eisenberg behavior.
 
 ### 4.1 Transactional outbox — reliable publish after model publication
 
-**Status: built** (decision 23). What exists:
+**Status: built**, now on MassTransit's EF outbox (decision 23). What exists:
 
-- `data/Outbox.cs`: `OutboxMessage` (table `OutboxMessages`), `RecordRebuild` (table `RecordRebuilds`, keyed by request id, `Version` concurrency token), `RecordsRebuildRequest` payload, backoff and staleness rules.
-- `api/Forms.cs` publish endpoint: publication rows and one outbox row per organization in **one** `SaveChanges`, then wakes the dispatcher. It no longer re-publishes `file-uploaded` to trigger the rebuild.
-- `api/OutboxDispatcher.cs`: claims due rows with `FOR UPDATE SKIP LOCKED`, publishes persistent messages on a confirm-mode channel, marks `SentAt` only after the broker confirms, otherwise backs off (2 s doubling, max 5 min) and keeps trying.
-- `worker/Instances/RecordsRebuildConsumer.cs`: skips a request already `done`/`skipped`; skips a stale request (form publishes another model, or org no longer receives it); otherwise replaces the org's generated records for that model and writes the `RecordRebuild` row in the same save. A duplicate racing delivery loses on the key or version and is dropped. A failed rebuild writes a new outbox row with the same request id, up to 5 attempts (1, 2, 4, 8 min apart).
-
-Not built yet: an admin view of pending or failed rebuilds, and removing generated records of the previous model version.
-
+- `api/Forms.cs` publish endpoint: publication rows plus one `OrganizationRecordsRebuildRequested` per organization, published through the outbox before the single `SaveChanges`.
+- `worker/Instances/RecordsRebuildConsumer.cs`: skips a request already `done`/`skipped` in `RecordRebuilds`; skips a stale request; otherwise replaces the org's generated records for that model, writes the `RecordRebuild` row and publishes `OrganizationRecordsRebuilt`, all in one outbox transaction. `RecordsRebuildFaultConsumer` records the final failure and notifies the admin.
 
 #### Product problem
 
@@ -155,6 +150,14 @@ When admin publishes model version `V` of form `F` to organizations `O1…On`:
 ---
 
 ### 4.2 Saga — reinterpret after form change, with migration and compensation
+
+**Status: built** (decisions 12, 24, 25).
+
+- State machine: `data/Messaging/ReinterpretationStateMachine.cs`, state in `Reinterpretations` (EF repository, pessimistic locking). States: `Interpreting` → `AwaitingReview` → `Migrating` → `AwaitingMigrationReview` → `Publishing` → `Completed`, or `Rejected` / `Failed` / `TimedOut`. "FillFrozen" is not a separate state: the API freezes the form, queues the run and publishes `ReinterpretationStarted` in one save.
+- Timeouts: interpretation 3 h, each review 3 days (`REINTERPRETATION_RUN_HOURS`, `REINTERPRETATION_REVIEW_HOURS`). Compensation is always: unfreeze, keep the published model, leave the report open.
+- Migration: `data/RecordMigrations.cs` (pure, tested), proposals in `RecordMigrations` (before/after/problems per org). `ApplyReinterpretationConsumer` applies accepted migrations, requests rebuilds for skipped orgs, and publishes the model in one transaction, so a half-migrated state cannot be committed.
+- Freeze: `FormDefinition.FillFrozenByProcessId/Mode`. Mode `block` (default) makes `/form-instances/{id}/fill-plan` return 423; `warn` returns the plan with a warning. Direct publish and plain runs are refused while frozen.
+- Admin API: `api/Reinterpretations.cs`. UI: `web/app/admin/forms/[id]/process.tsx`, overview sections on `web/app/admin/page.tsx`.
 
 #### Product problem
 
@@ -204,6 +207,8 @@ Timeouts matter: e.g. interpretation already has budgets; the saga should also t
 
 ### 4.3 MassTransit — delayed events and multiple consumers of one fact
 
+**Status: built** (decisions 23, 26). The three examples below are implemented as described: the sign-in deadline is a scheduled `SignInDeadlinePassed` with two listeners; a rebuild publishes `OrganizationRecordsRebuilt` to the change feed (`/records-changes`, polled by the records page and the extension) and the audit log; a failed read is rescheduled through `FileUploaded.Attempt`. Admin notices (`AdminNotice` → `AdminNotices`) appear on the overview page.
+
 #### Product problem
 
 As soon as the product needs **scheduled** messages and **more than one handler** of the same business fact, the hand-rolled `QueuePublisher` grows into a second messaging framework: typed contracts, retry policies, delayed redelivery, consumer isolation, poison messages.
@@ -249,21 +254,13 @@ Introduce a bus with:
 
 ---
 
-## 5. Recommended build order
+## 5. Build order (done)
 
-| Step | Feature | Pattern | Depends on |
-|---|---|---|---|
-| 1 | Publish model → per-org record rebuild with crash-safe dispatch | **Outbox** | Clear publish API + rebuild consumer |
-| 2 | Form-change → freeze → interpret → review → migrate → publish → unfreeze | **Saga** | Interpretation as it exists; outbox for publish step |
-| 3 | Sign-in deadline fan-out, rebuild fan-out, delayed CU retry | **MassTransit** (schedules + multi-consumer) | Stable contracts; preferably same bus as 1–2 |
-
-Step 1 is done. Next, if funded: **step 2**, whose Publishing state can write through the existing outbox.
-
----
+Steps 1 to 3 are built in the order the earlier version of this note recommended: outbox, saga, MassTransit. MassTransit came in before the saga, so all three share one stack. Possible next steps: an admin view of the audit log and rebuild history (`/admin/rebuilds` exists in the API), cleanup of unused records under old model versions, and a push channel to the extension instead of polling.
 
 ## 6. What not to do in a drive-by change
 
-- Do not replace the two current queues with MassTransit “because architecture.”
+- Do not publish to RabbitMQ outside the outbox; publish through a scoped `IPublishEndpoint` before `SaveChanges`.
 - Do not add a saga for “upload file → read file”; that remains a single consumer.
 - Do not store filled field values in eisenberg (decision 13).
 - Do not put service keys in `web` or `extension`.
@@ -276,8 +273,8 @@ Step 1 is done. Next, if funded: **step 2**, whose Publishing state can write th
 
 | Concern | Where to look |
 |---|---|
-| Queue publish | `api` — `QueuePublisher`, upload and interpretation start endpoints; `OutboxDispatcher` for the outbox |
-| File / interpretation / rebuild consume | `worker` consumers for `file-uploaded` / `form-interpretation-requested` / `organization-records-rebuild-requested` (`RecordsRebuildConsumer`) |
+| Queue publish | `api` — scoped `IPublishEndpoint` (EF outbox) in the upload, interpretation, publish and reinterpretation endpoints |
+| Consumers and saga | `worker/WorkerMessaging.cs` registers all of them; saga in `data/Messaging` |
 | Interpretation loop | `worker` — `AgentPass` (not a Foundry-hosted agent) |
 | Local records without Foundry | `LocalRecords` + `tools/Eisenberg.Pack` |
 | Form-change vs settings reports | API + admin/user pages; decision 12 |
@@ -288,4 +285,4 @@ Step 1 is done. Next, if funded: **step 2**, whose Publishing state can write th
 
 ## 8. One-sentence summary for the next agent
 
-eisenberg is a finished path from published form models and org documents to browser extension fill, with two RabbitMQ fire-and-forget messages and an **outbox** (built) for crash-safe publish→org rebuild; add a **saga** for freeze→reinterpret→migrate→publish after form change, and **MassTransit** when delayed deadlines and multiple consumers of one event appear — in that order, and only when building those features.
+eisenberg is a finished path from published form models and org documents to browser extension fill, with all messaging on MassTransit 8.5 over RabbitMQ through a Postgres transactional outbox, a reinterpretation saga that freezes, interprets, reviews, migrates and publishes after a form change, and scheduled and fan-out events for deadlines, retries and rebuild listeners.

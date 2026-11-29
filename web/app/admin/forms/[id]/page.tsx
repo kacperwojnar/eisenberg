@@ -3,6 +3,7 @@
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { api, apiBlobUrl } from "../../../../lib/api";
+import ProcessPanel from "./process";
 
 type Organization = { id: string; name: string };
 type RunRow = { id: string; status: string; statusText: string; createdAt: string; actionCount: number; stateCount: number };
@@ -13,6 +14,7 @@ type FormDetail = {
   description: string;
   publishedModelId: string | null;
   organizationIds: string[];
+  fillFrozen: { processId: string; mode: string; since: string } | null;
   runs: RunRow[];
   models: ModelRow[];
 };
@@ -86,6 +88,13 @@ export default function FormPage() {
     setDescription((current) => current || next.description);
     setPublishTo((current) => current.length ? current : next.organizationIds);
     setRunId((current) => current ?? next.runs[0]?.id ?? null);
+  }, [id]);
+
+  const reloadAfterProcess = useCallback(() => {
+    api<FormDetail>(`/admin/forms/${id}`).then((next) => {
+      setForm(next);
+      setRunId(next.runs[0]?.id ?? null);
+    }).catch((e: Error) => setError(e.message));
   }, [id]);
 
   useEffect(() => {
@@ -214,10 +223,12 @@ export default function FormPage() {
           <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={5} />
           <div className="row">
             <button type="submit">Save description</button>
-            <button type="button" onClick={startRun} disabled={!!run && activeStatuses.includes(run.status)}>Start a new run</button>
+            <button type="button" onClick={startRun} disabled={!!form.fillFrozen || (!!run && activeStatuses.includes(run.status))}>Start a new run</button>
           </div>
         </form>
       </section>
+
+      <ProcessPanel formId={form.id} onChange={reloadAfterProcess} />
 
       <section>
         <h2>Runs</h2>
@@ -375,7 +386,7 @@ export default function FormPage() {
 
           <div className="row">
             {editable && <button type="button" onClick={saveModel}>Save model</button>}
-            {organizations.map((organization) => (
+            {!form.fillFrozen && organizations.map((organization) => (
               <label key={organization.id}>
                 <input
                   type="checkbox"
@@ -385,7 +396,9 @@ export default function FormPage() {
                 {organization.name}
               </label>
             ))}
-            <button type="button" onClick={publish} disabled={publishTo.length === 0}>Publish</button>
+            {form.fillFrozen
+              ? <span className="note">This form is in a reinterpretation process. Publish through the process above.</span>
+              : <button type="button" onClick={publish} disabled={publishTo.length === 0}>Publish</button>}
           </div>
         </section>
       )}

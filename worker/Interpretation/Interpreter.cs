@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
+using Eisenberg.Contracts;
 using Eisenberg.Data;
+using MassTransit;
 using Microsoft.EntityFrameworkCore;
 
 namespace Eisenberg.Worker.Interpretation;
@@ -11,6 +13,8 @@ sealed class Interpreter(IServiceProvider services, IConfiguration configuration
     {
         await using var scope = services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<EisenbergDb>();
+        // Scoped to this run's DbContext: events go to the outbox and commit with the run's status.
+        var bus = scope.ServiceProvider.GetRequiredService<IPublishEndpoint>();
         var run = await db.InterpretationRuns.Include(r => r.Form).SingleOrDefaultAsync(r => r.Id == runId, cancellationToken);
         // Claimed by InterpretationConsumer (queued -> running) before this method runs.
         if (run is null || run.Status != RunStatus.Running)
@@ -24,6 +28,7 @@ sealed class Interpreter(IServiceProvider services, IConfiguration configuration
             run.StatusText = "Not connected. Empty settings: " + string.Join(", ", missing) + ".";
             run.FinishedAt = DateTimeOffset.UtcNow;
             run.ReportJson = new JsonObject { ["stoppedBecause"] = "not-connected", ["missingSettings"] = new JsonArray(missing.Select(name => (JsonNode?)name).ToArray()) }.ToJsonString();
+            await bus.Publish(new InterpretationFinished(run.Id, run.FormId, false, null, run.StatusText), cancellationToken);
             await db.SaveChangesAsync(cancellationToken);
             return;
         }
@@ -39,7 +44,7 @@ sealed class Interpreter(IServiceProvider services, IConfiguration configuration
         var http = httpFactory.CreateClient("interpretation");
         var agent = ChatModels.Create(http, endpoint, apiKey, agentDeployment);
         var builder = ChatModels.Create(http, endpoint, apiKey, builderDeployment);
-        var recorder = new RunRecorder(db, run, StorageRoot());
+        var recorder = new RunRecorder(db, bus, run, StorageRoot());
         var ledger = new Ledger();
         var clock = Stopwatch.StartNew();
         BrowserSession? session = null;
@@ -115,6 +120,7 @@ sealed class Interpreter(IServiceProvider services, IConfiguration configuration
                     ? $"Finished. Draft model {number} is ready for review."
                     : $"Finished with gaps ({outcome?.StoppedBecause}). Draft model {number} is ready for review.";
             }
+            await bus.Publish(new InterpretationFinished(run.Id, run.FormId, run.Status == RunStatus.Finished, modelId, run.StatusText), cancellationToken);
             await db.SaveChangesAsync(cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -126,6 +132,7 @@ sealed class Interpreter(IServiceProvider services, IConfiguration configuration
             failed.StatusText = "Failed: " + Json.Trim(ex.Message, 300);
             failed.FinishedAt = DateTimeOffset.UtcNow;
             failed.ReportJson = Report.Build(ledger, outcome, built, agent, builder, clock.Elapsed, ex.Message).ToJsonString();
+            await bus.Publish(new InterpretationFinished(failed.Id, failed.FormId, false, null, failed.StatusText), CancellationToken.None);
             await db.SaveChangesAsync(CancellationToken.None);
         }
         finally
@@ -144,7 +151,7 @@ sealed class Interpreter(IServiceProvider services, IConfiguration configuration
             : Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "data", "files"));
 }
 
-sealed class RunRecorder(EisenbergDb db, InterpretationRun run, string storageRoot) : IRunRecorder
+sealed class RunRecorder(EisenbergDb db, IPublishEndpoint bus, InterpretationRun run, string storageRoot) : IRunRecorder
 {
     private int _sequence;
 
@@ -190,9 +197,23 @@ sealed class RunRecorder(EisenbergDb db, InterpretationRun run, string storageRo
         run.Status = status;
         run.StatusText = text;
         if (liveViewUrl is not null) run.LiveViewUrl = liveViewUrl;
-        if (status == RunStatus.WaitingForSignIn) run.SignInConfirmed = false;
+        if (status == RunStatus.WaitingForSignIn)
+        {
+            var since = DateTimeOffset.UtcNow;
+            run.SignInConfirmed = false;
+            run.WaitingForSignInSince = since;
+            // The deadline is a scheduled message, so it fires even if this worker is gone by then.
+            await bus.Publish(new InterpretationWaitingForSignIn(run.Id, run.FormId, since, since + SignInWindow), cancellationToken);
+        }
+        else if (run.WaitingForSignInSince is not null)
+        {
+            run.WaitingForSignInSince = null;
+        }
         await db.SaveChangesAsync(cancellationToken);
     }
+
+    /// <summary>How long a remote browser session stays usable without anyone in it.</summary>
+    public static readonly TimeSpan SignInWindow = TimeSpan.FromMinutes(15);
 
     public async Task<bool> WaitForSignInAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {

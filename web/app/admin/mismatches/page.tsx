@@ -58,7 +58,7 @@ export default function MismatchesPage() {
   async function startRun(id: string) {
     setError("");
     try {
-      await api(`/admin/form-changes/${id}/run`, { method: "POST" });
+      await api(`/admin/form-changes/${id}/run`, { method: "POST", body: JSON.stringify({}) });
       setNotice("A new run is queued.");
       await load();
     } catch (e) {

@@ -3,12 +3,16 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { api } from "../../lib/api";
+import { processStates } from "../../lib/process";
 
 type Waiting = { formId: string; address: string; runId: string; liveViewUrl: string | null; statusText: string };
 type Failed = { formId: string; address: string; runId: string; status: string; statusText: string };
 type SettingsReport = { id: string; organizationId: string; organizationName: string; userEmail: string; createdAt: string; text: string };
 type FormChange = { id: string; formId: string; address: string; organizationName: string; userEmail: string; createdAt: string; text: string };
-type Attention = { waiting: Waiting[]; failed: Failed[]; settings: SettingsReport[]; formChanges: FormChange[] };
+type Process = { id: string; formId: string; address: string; state: string; freezeMode: string; createdAt: string };
+type Notice = { id: string; kind: string; text: string; formId: string | null; createdAt: string };
+type Attention = { waiting: Waiting[]; failed: Failed[]; settings: SettingsReport[]; formChanges: FormChange[]; processes: Process[]; notices: Notice[] };
+
 
 export default function AdminHome() {
   const [attention, setAttention] = useState<Attention | null>(null);
@@ -22,10 +26,20 @@ export default function AdminHome() {
     load().catch((e: Error) => setError(e.message));
   }, []);
 
+  async function dismiss(id: string) {
+    setError("");
+    try {
+      await api(`/admin/notices/${id}/read`, { method: "POST" });
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
   async function startRun(id: string) {
     setError("");
     try {
-      await api(`/admin/form-changes/${id}/run`, { method: "POST" });
+      await api(`/admin/form-changes/${id}/run`, { method: "POST", body: JSON.stringify({}) });
       await load();
     } catch (e) {
       setError((e as Error).message);
@@ -37,6 +51,40 @@ export default function AdminHome() {
       <h1>Admin</h1>
       <p className="note">What is waiting: a run that needs a sign-in, a run that failed, a settings report, or a form whose open page no longer matches the model.</p>
       {error && <p className="failed">{error}</p>}
+      {attention && attention.notices.length > 0 && (
+        <section>
+          <h2>Notices</h2>
+          <table>
+            <thead><tr><th>When</th><th>Notice</th><th></th></tr></thead>
+            <tbody>
+              {attention.notices.map((item) => (
+                <tr key={item.id}>
+                  <td>{new Date(item.createdAt).toLocaleString()}</td>
+                  <td>{item.formId ? <Link href={`/admin/forms/${item.formId}`}>{item.text}</Link> : item.text}</td>
+                  <td><button type="button" onClick={() => dismiss(item.id)}>Dismiss</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
+      <section>
+        <h2>Reinterpretations in progress</h2>
+        <p className="note">Users cannot fill a form while its reinterpretation is in progress.</p>
+        <table>
+          <thead><tr><th>Started</th><th>Form</th><th>Step</th></tr></thead>
+          <tbody>
+            {attention?.processes.map((item) => (
+              <tr key={item.id}>
+                <td>{new Date(item.createdAt).toLocaleString()}</td>
+                <td><Link href={`/admin/forms/${item.formId}`}>{item.address}</Link></td>
+                <td>{processStates[item.state] ?? item.state}</td>
+              </tr>
+            ))}
+            {attention && attention.processes.length === 0 && <tr><td colSpan={3}>None.</td></tr>}
+          </tbody>
+        </table>
+      </section>
       <section>
         <h2>Waiting for sign-in</h2>
         <table>
@@ -80,7 +128,11 @@ export default function AdminHome() {
                 <td>{item.organizationName}</td>
                 <td>{item.userEmail}</td>
                 <td>{item.text}</td>
-                <td><button type="button" onClick={() => startRun(item.id)}>Start a new run</button></td>
+                <td>
+                  {attention?.processes.some((process) => process.formId === item.formId)
+                    ? <Link href={`/admin/forms/${item.formId}`}>In progress</Link>
+                    : <button type="button" onClick={() => startRun(item.id)}>Reinterpret and pause filling</button>}
+                </td>
               </tr>
             ))}
             {attention && attention.formChanges.length === 0 && <tr><td colSpan={6}>None. The extension adds a row here when the open page no longer matches the model.</td></tr>}

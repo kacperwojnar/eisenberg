@@ -2,6 +2,7 @@
 # Qdrant, Playwright, and Entra are not started here. Their addresses and keys come from ../.env.
 # DEVELOPMENT_AUTH is forced off. Sign-in is Entra, so ENTRA_TENANT_ID and ENTRA_API_CLIENT_ID must be set.
 # PUBLIC_API_URL must be the API address a browser can open.
+# The RabbitMQ broker must have the rabbitmq_delayed_message_exchange plugin enabled (see infra/rabbitmq/Dockerfile).
 name: eisenberg
 services:
   api:

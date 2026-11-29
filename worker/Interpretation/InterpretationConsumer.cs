@@ -1,94 +1,79 @@
-using System.Text;
+using System.Threading.Channels;
+using Eisenberg.Contracts;
 using Eisenberg.Data;
+using MassTransit;
 using Microsoft.EntityFrameworkCore;
-using RabbitMQ.Client;
-using RabbitMQ.Client.Events;
 
 namespace Eisenberg.Worker.Interpretation;
 
-sealed class InterpretationConsumer(IServiceProvider services, IConfiguration configuration, Interpreter interpreter, ILogger<InterpretationConsumer> logger) : BackgroundService
+/// <summary>
+/// Claims a queued run and hands it to <see cref="InterpretationRunner"/>. A run can take an hour or
+/// more, longer than RabbitMQ lets a delivery stay unacknowledged, so the message is acknowledged
+/// once the claim is saved, as before. The claim (queued → running) makes a repeated delivery harmless.
+/// </summary>
+sealed class InterpretationConsumer(EisenbergDb db, InterpretationRunner runner) : IConsumer<InterpretationRequested>
 {
-    private const string Queue = "form-interpretation-requested";
+    public async Task Consume(ConsumeContext<InterpretationRequested> context)
+    {
+        var run = await db.InterpretationRuns.SingleOrDefaultAsync(r => r.Id == context.Message.RunId, context.CancellationToken);
+        if (run is null || run.Status != RunStatus.Queued)
+            return;
+        run.Status = RunStatus.Running;
+        run.StatusText = runner.IsBusy ? "Claimed by the worker. Waiting for the run before it to finish." : "Claimed by the worker.";
+        await db.SaveChangesAsync(context.CancellationToken);
+        await runner.EnqueueAsync(run.Id, context.CancellationToken);
+    }
+}
+
+/// <summary>
+/// Runs interpretations one at a time, outside the message handler. On start it fails runs that a
+/// stopped worker left half done (and says so on the bus, so a waiting process can compensate),
+/// and re-queues runs still marked queued.
+/// </summary>
+sealed class InterpretationRunner(IServiceProvider services, Interpreter interpreter, ILogger<InterpretationRunner> logger) : BackgroundService
+{
+    private readonly Channel<Guid> _runs = Channel.CreateUnbounded<Guid>();
+    private volatile bool _busy;
+
+    public bool IsBusy => _busy;
+
+    public ValueTask EnqueueAsync(Guid runId, CancellationToken cancellationToken) => _runs.Writer.WriteAsync(runId, cancellationToken);
+
+    public override async Task StartAsync(CancellationToken cancellationToken)
+    {
+        await RecoverAsync(cancellationToken);
+        await base.StartAsync(cancellationToken);
+    }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await FailInterruptedRunsAsync(stoppingToken);
-        var url = configuration["RABBITMQ_URL"] ?? throw new InvalidOperationException("RABBITMQ_URL is required.");
-        var factory = new ConnectionFactory { Uri = new Uri(url), DispatchConsumersAsync = true };
-        using var connection = factory.CreateConnection();
-        using var channel = connection.CreateModel();
-        channel.QueueDeclare(Queue, durable: true, exclusive: false, autoDelete: false);
-        channel.BasicQos(0, 1, false);
-        await RequeueQueuedRunsAsync(channel, stoppingToken);
-        var consumer = new AsyncEventingBasicConsumer(channel);
-        consumer.Received += async (_, delivery) =>
+        await foreach (var runId in _runs.Reader.ReadAllAsync(stoppingToken))
         {
+            _busy = true;
             try
             {
-                if (!Guid.TryParse(Encoding.UTF8.GetString(delivery.Body.Span), out var runId))
-                {
-                    channel.BasicAck(delivery.DeliveryTag, false);
-                    return;
-                }
-
-                // Claim the run in the database before acknowledging so a crash after ack
-                // cannot leave the form stuck in queued with no message left on the broker.
-                if (!await ClaimAsync(runId, stoppingToken))
-                {
-                    channel.BasicAck(delivery.DeliveryTag, false);
-                    return;
-                }
-
-                channel.BasicAck(delivery.DeliveryTag, false);
                 await interpreter.RunAsync(runId, stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                return;
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "form-interpretation-requested failed");
-                try { channel.BasicAck(delivery.DeliveryTag, false); } catch { /* channel may already be closed */ }
+                logger.LogError(ex, "Interpretation {RunId} failed outside the run", runId);
             }
-        };
-        channel.BasicConsume(Queue, autoAck: false, consumer);
-        try
-        {
-            await Task.Delay(Timeout.Infinite, stoppingToken);
-        }
-        catch (OperationCanceledException)
-        {
+            finally
+            {
+                _busy = false;
+            }
         }
     }
 
-    private async Task<bool> ClaimAsync(Guid runId, CancellationToken cancellationToken)
+    private async Task RecoverAsync(CancellationToken cancellationToken)
     {
         await using var scope = services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<EisenbergDb>();
-        var run = await db.InterpretationRuns.SingleOrDefaultAsync(r => r.Id == runId, cancellationToken);
-        if (run is null || run.Status != RunStatus.Queued)
-            return false;
-        run.Status = RunStatus.Running;
-        run.StatusText = "Claimed by the worker.";
-        await db.SaveChangesAsync(cancellationToken);
-        return true;
-    }
-
-    private async Task RequeueQueuedRunsAsync(IModel channel, CancellationToken cancellationToken)
-    {
-        await using var scope = services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<EisenbergDb>();
-        var queued = await db.InterpretationRuns
-            .Where(r => r.Status == RunStatus.Queued)
-            .Select(r => r.Id)
-            .ToListAsync(cancellationToken);
-        foreach (var id in queued)
-            channel.BasicPublish("", Queue, body: Encoding.UTF8.GetBytes(id.ToString()));
-        if (queued.Count > 0)
-            logger.LogInformation("Re-queued {Count} interpretation runs left in queued.", queued.Count);
-    }
-
-    private async Task FailInterruptedRunsAsync(CancellationToken cancellationToken)
-    {
-        await using var scope = services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<EisenbergDb>();
+        var bus = scope.ServiceProvider.GetRequiredService<IPublishEndpoint>();
         var interrupted = await db.InterpretationRuns
             .Where(r => r.Status == RunStatus.Running || r.Status == RunStatus.WaitingForSignIn ||
                         r.Status == RunStatus.BuildingModel || r.Status == RunStatus.Checking)
@@ -98,7 +83,13 @@ sealed class InterpretationConsumer(IServiceProvider services, IConfiguration co
             run.Status = RunStatus.Failed;
             run.StatusText = "The worker stopped during the run.";
             run.FinishedAt = DateTimeOffset.UtcNow;
+            await bus.Publish(new InterpretationFinished(run.Id, run.FormId, false, null, run.StatusText), cancellationToken);
         }
+        var queued = await db.InterpretationRuns.Where(r => r.Status == RunStatus.Queued).Select(r => r.Id).ToListAsync(cancellationToken);
+        foreach (var id in queued)
+            await bus.Publish(new InterpretationRequested(id), cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
+        if (interrupted.Count > 0 || queued.Count > 0)
+            logger.LogInformation("Failed {Interrupted} interrupted runs and re-queued {Queued} queued runs.", interrupted.Count, queued.Count);
     }
 }

@@ -1,6 +1,7 @@
 # Three workloads. Create the secret from the environment before applying:
 #   kubectl create secret generic eisenberg --from-env-file=.env
 # The secret must contain DATABASE_URL, RABBITMQ_URL, and the service keys that are set.
+# The RabbitMQ broker must have the rabbitmq_delayed_message_exchange plugin enabled (see infra/rabbitmq/Dockerfile).
 # It must contain PUBLIC_API_URL and WEB_ORIGIN. Do not set DEVELOPMENT_AUTH.
 apiVersion: apps/v1
 kind: Deployment

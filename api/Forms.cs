@@ -1,5 +1,7 @@
 using System.Text.Json;
+using Eisenberg.Contracts;
 using Eisenberg.Data;
+using MassTransit;
 using Microsoft.EntityFrameworkCore;
 
 static class FormEndpoints
@@ -34,7 +36,7 @@ static class FormEndpoints
             }));
         });
 
-        app.MapPost("/admin/forms", async (FormBody body, HttpContext http, EisenbergDb db, QueuePublisher publisher) =>
+        app.MapPost("/admin/forms", async (FormBody body, HttpContext http, EisenbergDb db, Messaging publisher, IPublishEndpoint bus) =>
         {
             if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             if (!publisher.IsConnected)
@@ -51,8 +53,8 @@ static class FormEndpoints
             db.Forms.Add(form);
             var run = NewRun(form);
             db.InterpretationRuns.Add(run);
+            await bus.Publish(new InterpretationRequested(run.Id));
             await db.SaveChangesAsync();
-            publisher.PublishInterpretationRequested(run.Id);
             return Results.Json(new { form.Id, runId = run.Id });
         });
 
@@ -75,6 +77,7 @@ static class FormEndpoints
                 form.CreatedAt,
                 form.PublishedModelId,
                 organizationIds = form.Publications.Select(p => p.OrganizationId),
+                fillFrozen = form.FillFrozenByProcessId is null ? null : new { processId = form.FillFrozenByProcessId, mode = FreezeMode.Normalize(form.FillFrozenMode), since = form.FillFrozenAt },
                 runs,
                 models
             });
@@ -90,7 +93,7 @@ static class FormEndpoints
             return Results.NoContent();
         });
 
-        app.MapPost("/admin/forms/{id:guid}/runs", async (Guid id, HttpContext http, EisenbergDb db, QueuePublisher publisher) =>
+        app.MapPost("/admin/forms/{id:guid}/runs", async (Guid id, HttpContext http, EisenbergDb db, Messaging publisher, IPublishEndpoint bus) =>
         {
             if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             if (!publisher.IsConnected)
@@ -101,10 +104,12 @@ static class FormEndpoints
                     (r.Status == RunStatus.Queued || r.Status == RunStatus.Running || r.Status == RunStatus.WaitingForSignIn ||
                      r.Status == RunStatus.BuildingModel || r.Status == RunStatus.Checking)))
                 return Results.Conflict("A run for this form is still in progress.");
+            if (form.FillFrozenByProcessId is not null)
+                return Results.Conflict("A reinterpretation process holds this form. Finish or reject it first.");
             var run = NewRun(form);
             db.InterpretationRuns.Add(run);
+            await bus.Publish(new InterpretationRequested(run.Id));
             await db.SaveChangesAsync();
-            publisher.PublishInterpretationRequested(run.Id);
             return Results.Json(new { runId = run.Id });
         });
 
@@ -127,27 +132,6 @@ static class FormEndpoints
                 item.Text,
                 handled = item.HandledAt is not null
             }));
-        });
-
-        app.MapPost("/admin/form-changes/{id:guid}/run", async (Guid id, HttpContext http, EisenbergDb db, QueuePublisher publisher) =>
-        {
-            if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-            if (!publisher.IsConnected)
-                return Results.Problem("RABBITMQ_URL is required.", statusCode: StatusCodes.Status503ServiceUnavailable);
-            var report = await db.FormChangeReports.SingleOrDefaultAsync(item => item.Id == id);
-            if (report is null) return Results.NotFound();
-            var form = await db.Forms.SingleOrDefaultAsync(item => item.Id == report.FormId);
-            if (form is null) return Results.NotFound();
-            if (await db.InterpretationRuns.AnyAsync(r => r.FormId == form.Id &&
-                    (r.Status == RunStatus.Queued || r.Status == RunStatus.Running || r.Status == RunStatus.WaitingForSignIn ||
-                     r.Status == RunStatus.BuildingModel || r.Status == RunStatus.Checking)))
-                return Results.Conflict("A run for this form is still in progress.");
-            var run = NewRun(form);
-            db.InterpretationRuns.Add(run);
-            report.HandledAt = DateTimeOffset.UtcNow;
-            await db.SaveChangesAsync();
-            publisher.PublishInterpretationRequested(run.Id);
-            return Results.Json(new { runId = run.Id, formId = form.Id });
         });
 
         app.MapGet("/admin/runs/{id:guid}", async (Guid id, HttpContext http, EisenbergDb db) =>
@@ -239,7 +223,7 @@ static class FormEndpoints
             return Results.NoContent();
         });
 
-        app.MapPost("/admin/models/{id:guid}/publish", async (Guid id, PublishBody body, HttpContext http, EisenbergDb db, OutboxSignal outbox) =>
+        app.MapPost("/admin/models/{id:guid}/publish", async (Guid id, PublishBody body, HttpContext http, EisenbergDb db, IPublishEndpoint bus) =>
         {
             if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var model = await db.ModelVersions.SingleOrDefaultAsync(m => m.Id == id);
@@ -249,17 +233,13 @@ static class FormEndpoints
             var known = await db.Organizations.CountAsync(o => organizationIds.Contains(o.Id));
             if (known != organizationIds.Length) return Results.BadRequest("An organization does not exist.");
             var form = await db.Forms.Include(f => f.Publications).SingleAsync(f => f.Id == model.FormId);
-            var now = DateTimeOffset.UtcNow;
-            model.Status = ModelStatus.Published;
-            model.PublishedAt ??= now;
-            form.PublishedModelId = model.Id;
-            db.FormPublications.RemoveRange(form.Publications);
-            foreach (var organizationId in organizationIds)
-                db.FormPublications.Add(new FormPublication { FormId = form.Id, OrganizationId = organizationId });
-            // The rebuild requests commit with the publication, so a crash after this save cannot lose them.
-            db.Outbox.AddRange(Outbox.RecordsRebuilds(form.Id, model.Id, organizationIds, now));
+            if (form.FillFrozenByProcessId is not null)
+                return Results.Conflict("A reinterpretation process holds this form. Publish through that process.");
+            Publication.Apply(db, form, model, organizationIds, DateTimeOffset.UtcNow);
+            // The rebuild requests go to the outbox and commit with the publication, so a crash after this save cannot lose them.
+            foreach (var request in Rebuilds.Requests(form.Id, model.Id, organizationIds))
+                await bus.Publish(request);
             await db.SaveChangesAsync();
-            outbox.Wake();
             return Results.NoContent();
         });
     }

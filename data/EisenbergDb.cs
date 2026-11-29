@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using MassTransit;
 using Microsoft.EntityFrameworkCore;
 
 namespace Eisenberg.Data;
@@ -20,8 +21,12 @@ public sealed class EisenbergDb(DbContextOptions<EisenbergDb> options) : DbConte
     public DbSet<FormPublication> FormPublications => Set<FormPublication>();
     public DbSet<RunArtifact> RunArtifacts => Set<RunArtifact>();
     public DbSet<FormInstance> Instances => Set<FormInstance>();
-    public DbSet<OutboxMessage> Outbox => Set<OutboxMessage>();
     public DbSet<RecordRebuild> RecordRebuilds => Set<RecordRebuild>();
+    public DbSet<ReinterpretationState> Reinterpretations => Set<ReinterpretationState>();
+    public DbSet<RecordMigration> RecordMigrations => Set<RecordMigration>();
+    public DbSet<AdminNoticeRow> AdminNotices => Set<AdminNoticeRow>();
+    public DbSet<RecordsChange> RecordsChanges => Set<RecordsChange>();
+    public DbSet<AuditEntry> AuditEntries => Set<AuditEntry>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -63,12 +68,26 @@ public sealed class EisenbergDb(DbContextOptions<EisenbergDb> options) : DbConte
         modelBuilder.Entity<FormInstance>().Property(i => i.SourcesJson).HasColumnType("jsonb");
         modelBuilder.Entity<FormInstance>().HasIndex(i => new { i.OrganizationId, i.ModelId });
         modelBuilder.Entity<FormChangeReport>().HasIndex(r => r.HandledAt);
-        modelBuilder.Entity<OutboxMessage>().ToTable("OutboxMessages");
-        modelBuilder.Entity<OutboxMessage>().Property(m => m.PayloadJson).HasColumnType("jsonb");
-        modelBuilder.Entity<OutboxMessage>().HasIndex(m => new { m.SentAt, m.NextAttemptAt });
+        // MassTransit's transactional outbox and inbox: InboxState, OutboxMessage, OutboxState.
+        modelBuilder.AddInboxStateEntity();
+        modelBuilder.AddOutboxMessageEntity();
+        modelBuilder.AddOutboxStateEntity();
         modelBuilder.Entity<RecordRebuild>().HasKey(r => r.RequestId);
         modelBuilder.Entity<RecordRebuild>().Property(r => r.Version).IsConcurrencyToken();
         modelBuilder.Entity<RecordRebuild>().HasIndex(r => new { r.OrganizationId, r.ModelId });
+        modelBuilder.Entity<ReinterpretationState>().ToTable("Reinterpretations");
+        modelBuilder.Entity<ReinterpretationState>().HasKey(r => r.CorrelationId);
+        modelBuilder.Entity<ReinterpretationState>().Property(r => r.CurrentState).HasMaxLength(64);
+        modelBuilder.Entity<ReinterpretationState>().Property(r => r.SkipOrganizationIdsJson).HasColumnType("jsonb");
+        modelBuilder.Entity<ReinterpretationState>().HasIndex(r => r.FormId);
+        modelBuilder.Entity<RecordMigration>().Property(m => m.BeforeJson).HasColumnType("jsonb");
+        modelBuilder.Entity<RecordMigration>().Property(m => m.AfterJson).HasColumnType("jsonb");
+        modelBuilder.Entity<RecordMigration>().Property(m => m.ProblemsJson).HasColumnType("jsonb");
+        modelBuilder.Entity<RecordMigration>().HasIndex(m => new { m.ProcessId, m.OrganizationId }).IsUnique();
+        modelBuilder.Entity<AdminNoticeRow>().ToTable("AdminNotices");
+        modelBuilder.Entity<AdminNoticeRow>().HasIndex(n => n.CreatedAt);
+        modelBuilder.Entity<RecordsChange>().HasIndex(c => new { c.OrganizationId, c.Id });
+        modelBuilder.Entity<AuditEntry>().HasIndex(a => a.At);
     }
 }
 
@@ -90,7 +109,13 @@ public static class Schema
             ALTER TABLE "FilledForms" ADD COLUMN IF NOT EXISTS "RecordLabel" text NOT NULL DEFAULT '';
             ALTER TABLE "FilledForms" ADD COLUMN IF NOT EXISTS "InstanceId" uuid NULL;
             ALTER TABLE "SettingsMismatches" ADD COLUMN IF NOT EXISTS "HandledAt" timestamp with time zone NULL;
+            ALTER TABLE "Forms" ADD COLUMN IF NOT EXISTS "FillFrozenByProcessId" uuid NULL;
+            ALTER TABLE "Forms" ADD COLUMN IF NOT EXISTS "FillFrozenAt" timestamp with time zone NULL;
+            ALTER TABLE "Forms" ADD COLUMN IF NOT EXISTS "FillFrozenMode" text NULL;
+            ALTER TABLE "InterpretationRuns" ADD COLUMN IF NOT EXISTS "WaitingForSignInSince" timestamp with time zone NULL;
             """;
+        // ExecuteSqlRaw treats braces as format placeholders, and jsonb defaults such as '{}' contain them.
+        script = script.Replace("{", "{{").Replace("}", "}}");
         await db.Database.ExecuteSqlRawAsync(script, cancellationToken);
     }
 }

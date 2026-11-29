@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "../../lib/api";
 
 type Source = { fileName?: string; page?: number | null; location?: string };
@@ -21,7 +21,7 @@ type Instance = {
   properties: Property[];
 };
 type ModelType = { name: string; subclassOf: string | null; properties: Property[] };
-type PublishedModel = { organizationId: string; organizationName: string; modelId: string; address: string; types: ModelType[] };
+type PublishedModel = { organizationId: string; organizationName: string; modelId: string; address: string; frozen?: boolean; freezeMode?: string | null; types: ModelType[] };
 
 export default function InstancesPage() {
   const [instances, setInstances] = useState<Instance[]>([]);
@@ -37,6 +37,7 @@ export default function InstancesPage() {
   const [newLabel, setNewLabel] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const selectedRef = useRef<Instance | null>(null);
 
   async function load() {
     const body = await api<{ instances: Instance[] }>("/form-instances");
@@ -51,6 +52,27 @@ export default function InstancesPage() {
   useEffect(() => {
     load().catch((e: Error) => setError(e.message));
   }, []);
+
+  // Records are rebuilt in the background after an upload or a publication. Reload when the change feed moves,
+  // unless a record is open for editing.
+  useEffect(() => {
+    let latest: number | null = null;
+    let stopped = false;
+    async function check() {
+      const body = await api<{ latest: number }>(`/records-changes?after=${latest ?? 0}`);
+      if (stopped) return;
+      if (latest !== null && body.latest > latest && !selectedRef.current) {
+        await load();
+        setNotice("Records were rebuilt. The list is up to date.");
+      }
+      latest = body.latest;
+    }
+    check().catch(() => {});
+    const timer = setInterval(() => check().catch(() => {}), 15000);
+    return () => { stopped = true; clearInterval(timer); };
+  }, []);
+
+  useEffect(() => { selectedRef.current = selected; }, [selected]);
 
   function open(instance: Instance) {
     setSelected(instance);
@@ -106,6 +128,13 @@ export default function InstancesPage() {
       <p className="note">The extractor builds these from the organization&apos;s documents and the published form. Open the form address in the browser, then choose the record in the extension.</p>
       {error && <p className="failed">{error}</p>}
       {notice && <p className="note">{notice}</p>}
+      {models.filter((item) => item.frozen).map((item) => (
+        <p key={`${item.organizationId}-${item.modelId}`} className="failed">
+          {item.address}: {item.freezeMode === "warn"
+            ? "this form changed and is being updated. Check every field the extension fills before you submit."
+            : "this form is being updated after a reported change. Filling is paused until the new model is published."}
+        </p>
+      ))}
       {models.length > 0 && model && (
         <form className="stack" onSubmit={async (event) => {
           event.preventDefault();
