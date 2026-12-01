@@ -155,7 +155,7 @@ static class ReinterpretationEndpoints
         // The records page and the extension poll this to know when to refresh.
         app.MapGet("/records-changes", async (long? after, HttpContext http, EisenbergDb db) =>
         {
-            var user = (AppUser)http.Items["user"]!;
+            var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
             var organizationIds = user.Memberships.Select(m => m.OrganizationId).ToArray();
             var since = after ?? 0;
@@ -185,7 +185,7 @@ static class ReinterpretationEndpoints
         p.UpdatedAt
     };
 
-    private static bool IsAdmin(HttpContext http) => ((AppUser)http.Items["user"]!).Role == "admin";
+    private static bool IsAdmin(HttpContext http) => Auth.IsAdmin(http);
 }
 
 sealed record StartBody(string? FreezeMode);

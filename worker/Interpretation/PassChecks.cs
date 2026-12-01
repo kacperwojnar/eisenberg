@@ -82,7 +82,8 @@ static class PassChecks
                 details.Add($"{name}: no selector");
                 continue;
             }
-            var code = $"const frame = page.frames()[{frame}] || page.mainFrame(); const target = frame.locator({JsonValue.Create(selector)}).first(); const tag = await target.evaluate(element => element.tagName); if (tag === \"SELECT\") await target.selectOption({{ index: 1 }}).catch(async () => target.selectOption({{ index: 0 }})); else await target.fill(\"test\"); return {{ ok: true }};";
+            // The selector goes in as a JSON string literal; JsonValue.ToString() would drop the quotes.
+            var code = $"const frame = page.frames()[{frame}] || page.mainFrame(); const target = frame.locator({JsonValue.Create(selector).ToJsonString()}).first(); const tag = await target.evaluate(element => element.tagName); const type = await target.evaluate(element => (element.getAttribute(\"type\") || \"\").toLowerCase()); if (tag === \"SELECT\") await target.selectOption({{ index: 1 }}).catch(async () => target.selectOption({{ index: 0 }})); else if (type === \"checkbox\" || type === \"radio\") await target.check({{ timeout: 3000 }}); else if (type === \"date\") await target.fill(\"2000-01-01\"); else if (type === \"number\") await target.fill(\"1\"); else await target.fill(\"test\"); return {{ ok: true }};";
             var result = await session.CallAsync("browser_run_code", new JsonObject { ["code"] = code }, cancellationToken);
             if (result.IsError) details.Add($"{name}: not set");
             else

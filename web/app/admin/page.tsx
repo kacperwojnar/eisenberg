@@ -11,7 +11,7 @@ type SettingsReport = { id: string; organizationId: string; organizationName: st
 type FormChange = { id: string; formId: string; address: string; organizationName: string; userEmail: string; createdAt: string; text: string };
 type Process = { id: string; formId: string; address: string; state: string; freezeMode: string; createdAt: string };
 type Notice = { id: string; kind: string; text: string; formId: string | null; createdAt: string };
-type Attention = { waiting: Waiting[]; failed: Failed[]; settings: SettingsReport[]; formChanges: FormChange[]; processes: Process[]; notices: Notice[] };
+type Attention = { waiting: Waiting[]; failed: Failed[]; settings: SettingsReport[]; formChanges: FormChange[]; processes: Process[]; notices: Notice[]; failedFiles: number };
 
 
 export default function AdminHome() {
@@ -24,6 +24,9 @@ export default function AdminHome() {
 
   useEffect(() => {
     load().catch((e: Error) => setError(e.message));
+    // The overview is a place to wait on; it follows the work without a reload.
+    const timer = setInterval(() => load().catch(() => undefined), 15000);
+    return () => clearInterval(timer);
   }, []);
 
   async function dismiss(id: string) {
@@ -36,10 +39,10 @@ export default function AdminHome() {
     }
   }
 
-  async function startRun(id: string) {
+  async function startRun(id: string, freezeMode: "block" | "warn") {
     setError("");
     try {
-      await api(`/admin/form-changes/${id}/run`, { method: "POST", body: JSON.stringify({}) });
+      await api(`/admin/form-changes/${id}/run`, { method: "POST", body: JSON.stringify({ freezeMode }) });
       await load();
     } catch (e) {
       setError((e as Error).message);
@@ -51,6 +54,14 @@ export default function AdminHome() {
       <h1>Admin</h1>
       <p className="note">What is waiting: a run that needs a sign-in, a run that failed, a settings report, or a form whose open page no longer matches the model.</p>
       {error && <p className="failed">{error}</p>}
+      {attention && (
+        <div className="cards">
+          <article><strong>{attention.processes.length}</strong><span>reinterpretations in progress</span></article>
+          <article><strong>{attention.waiting.length}</strong><span>runs waiting for sign-in</span></article>
+          <article><strong>{attention.formChanges.length + attention.settings.length}</strong><span>open reports</span></article>
+          <article><strong>{attention.failedFiles}</strong><span><Link href="/admin/content-understanding">documents that could not be read</Link></span></article>
+        </div>
+      )}
       {attention && attention.notices.length > 0 && (
         <section>
           <h2>Notices</h2>
@@ -131,7 +142,12 @@ export default function AdminHome() {
                 <td>
                   {attention?.processes.some((process) => process.formId === item.formId)
                     ? <Link href={`/admin/forms/${item.formId}`}>In progress</Link>
-                    : <button type="button" onClick={() => startRun(item.id)}>Reinterpret and pause filling</button>}
+                    : (
+                      <div className="row">
+                        <button type="button" onClick={() => startRun(item.id, "block")} title="Users cannot fill this form until the new model is published">Reinterpret and pause filling</button>
+                        <button type="button" onClick={() => startRun(item.id, "warn")} title="Users can still fill with the old model and are warned">Reinterpret, only warn users</button>
+                      </div>
+                    )}
                 </td>
               </tr>
             ))}

@@ -1,0 +1,202 @@
+using System.Text.Json;
+using Eisenberg.Data;
+using Microsoft.EntityFrameworkCore;
+
+/// <summary>
+/// What the extension calls besides the records: the filled-form notes, the form-change report, the
+/// chat endpoint and the point on a screenshot. Only a user account may call them.
+/// </summary>
+static class ExtensionEndpoints
+{
+    public static void MapExtension(this WebApplication app)
+    {
+        app.MapGet("/filled-forms", async (HttpContext http, EisenbergDb db) =>
+        {
+            var user = Auth.Current(http);
+            if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var names = await db.Organizations.ToDictionaryAsync(o => o.Id, o => o.Name);
+            var rows = await db.FilledForms.AsNoTracking().Where(f => f.UserId == user.Id)
+                .OrderByDescending(f => f.CreatedAt)
+                .Take(1000)
+                .Select(f => new { f.Id, f.OrganizationId, f.CreatedAt, f.Summary, f.FormAddress, f.RecordLabel })
+                .ToListAsync();
+            return Results.Json(rows.Select(f => new { f.Id, f.OrganizationId, organizationName = names.GetValueOrDefault(f.OrganizationId) ?? "", f.CreatedAt, f.Summary, f.FormAddress, f.RecordLabel }));
+        });
+
+        // Create and read only. There is no update and no delete for a filled-form note, ever.
+        app.MapPost("/filled-forms", async (SummaryBody body, HttpContext http, EisenbergDb db) =>
+        {
+            var user = Auth.Current(http);
+            if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
+            if (!user.Memberships.Any(m => m.OrganizationId == body.OrganizationId))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var summary = body.Summary?.Trim() ?? "";
+            if (summary.Length == 0) return Results.BadRequest("The summary is required.");
+            if (body.InstanceId is Guid instanceId &&
+                !await db.Instances.AnyAsync(instance => instance.Id == instanceId && instance.OrganizationId == body.OrganizationId))
+                return Results.BadRequest("The record does not belong to this organization.");
+            var info = new FilledFormInfo
+            {
+                Id = Guid.NewGuid(),
+                OrganizationId = body.OrganizationId,
+                UserId = user.Id,
+                CreatedAt = DateTimeOffset.UtcNow,
+                Summary = Limit(summary, 8000),
+                FormAddress = Limit(body.FormAddress?.Trim() ?? "", 2000),
+                RecordLabel = Limit(body.RecordLabel?.Trim() ?? "", 200),
+                InstanceId = body.InstanceId
+            };
+            db.FilledForms.Add(info);
+            await db.SaveChangesAsync();
+            return Results.Json(new { info.Id });
+        });
+
+        app.MapPost("/form-changes", async (FormChangeBody body, HttpContext http, EisenbergDb db) =>
+        {
+            var user = Auth.Current(http);
+            if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
+            if (!user.Memberships.Any(membership => membership.OrganizationId == body.OrganizationId))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var publishedHere = await db.FormPublications.AnyAsync(item => item.FormId == body.FormId && item.OrganizationId == body.OrganizationId);
+            if (!publishedHere) return Results.BadRequest("That form is not published to this organization.");
+            var text = body.Text?.Trim() ?? "";
+            if (text.Length == 0) return Results.BadRequest("Text is required.");
+            // One open report per form and organization is enough for the admin; a repeated fill does not add another.
+            if (await db.FormChangeReports.AnyAsync(item => item.FormId == body.FormId && item.OrganizationId == body.OrganizationId && item.HandledAt == null))
+                return Results.Json(new { duplicate = true });
+            db.FormChangeReports.Add(new FormChangeReport
+            {
+                Id = Guid.NewGuid(),
+                OrganizationId = body.OrganizationId,
+                UserId = user.Id,
+                FormId = body.FormId,
+                CreatedAt = DateTimeOffset.UtcNow,
+                Text = Limit(text, 8000)
+            });
+            await db.SaveChangesAsync();
+            return Results.Json(new { duplicate = false });
+        });
+
+        app.MapPost("/chat", async (MessageBody body, HttpContext http, FoundryChatClient chat, CancellationToken cancellationToken) =>
+        {
+            if (!Auth.IsUser(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var message = body.Message?.Trim() ?? "";
+            if (message.Length == 0) return Results.BadRequest("Write a message.");
+            if (message.Length > 8000) return Results.BadRequest("The message is longer than 8000 characters.");
+            var reply = await chat.ReplyAsync(message, cancellationToken);
+            return Results.Json(new { reply });
+        });
+
+        app.MapPost("/computer-use", async (ComputerUseBody body, HttpContext http, FoundryChatClient chat, CancellationToken cancellationToken) =>
+        {
+            if (!Auth.IsUser(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            if (string.IsNullOrWhiteSpace(body.Screenshot) || string.IsNullOrWhiteSpace(body.PageLabel))
+                return Results.BadRequest("A screenshot and the text of the control are required.");
+            var point = await chat.PointAsync(body.Screenshot, body.PageLabel, body.MediaType, cancellationToken);
+            return point is null ? Results.Json(new { connected = chat.IsConnected, found = false }) : Results.Json(new { connected = true, found = true, x = point.Value.X, y = point.Value.Y });
+        });
+    }
+
+    private static string Limit(string text, int length) => text.Length > length ? text[..length] : text;
+}
+
+sealed class FoundryChatClient(IConfiguration configuration, HttpClient http, ILogger<FoundryChatClient> logger)
+{
+    public const string NotConnected = "The model is not connected.";
+
+    public bool IsConnected =>
+        !string.IsNullOrWhiteSpace(configuration["FOUNDRY_ENDPOINT"]) && !string.IsNullOrWhiteSpace(configuration["FOUNDRY_API_KEY"]);
+
+    private string Deployment =>
+        string.IsNullOrWhiteSpace(configuration["FOUNDRY_CHAT_DEPLOYMENT"]) ? "claude-haiku-5-5" : configuration["FOUNDRY_CHAT_DEPLOYMENT"]!;
+
+    public async Task<string> ReplyAsync(string message, CancellationToken cancellationToken)
+    {
+        if (!IsConnected) return NotConnected;
+        var text = await SendAsync(new
+        {
+            model = Deployment,
+            max_tokens = 1024,
+            system = "You help a person who is filling in a web form with the eisenberg browser extension. Answer briefly and plainly. You cannot see their documents or the page unless they paste it.",
+            messages = new[] { new { role = "user", content = message } }
+        }, cancellationToken);
+        return text ?? "The model call failed. Try again in a moment.";
+    }
+
+    public async Task<(int X, int Y)?> PointAsync(string screenshot, string pageLabel, string? mediaType, CancellationToken cancellationToken)
+    {
+        if (!IsConnected) return null;
+        var type = mediaType is "image/png" or "image/jpeg" or "image/webp" ? mediaType : "image/jpeg";
+        var label = pageLabel.Length > 300 ? pageLabel[..300] : pageLabel;
+        var text = await SendAsync(new
+        {
+            model = Deployment,
+            max_tokens = 200,
+            messages = new object[]
+            {
+                new
+                {
+                    role = "user",
+                    content = new object[]
+                    {
+                        new { type = "image", source = new { type = "base64", media_type = type, data = screenshot } },
+                        new { type = "text", text = $"Point at the input control for the field labeled \"{label}\". Return only JSON {{\"x\":0,\"y\":0}} in CSS pixels of this image, origin top-left. If there is no such control, return {{\"x\":null,\"y\":null}}." }
+                    }
+                }
+            }
+        }, cancellationToken);
+        if (text is null) return null;
+        var start = text.IndexOf('{');
+        var end = text.LastIndexOf('}');
+        if (start < 0 || end <= start) return null;
+        try
+        {
+            using var point = JsonDocument.Parse(text[start..(end + 1)]);
+            if (!point.RootElement.TryGetProperty("x", out var x) || !point.RootElement.TryGetProperty("y", out var y)) return null;
+            if (x.ValueKind != JsonValueKind.Number || y.ValueKind != JsonValueKind.Number) return null;
+            var (px, py) = ((int)Math.Round(x.GetDouble()), (int)Math.Round(y.GetDouble()));
+            return px < 0 || py < 0 ? null : (px, py);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Calls the Anthropic Messages API of the Foundry deployment and returns the first text, or null on any failure.</summary>
+    private async Task<string?> SendAsync(object body, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, configuration["FOUNDRY_ENDPOINT"]!.TrimEnd('/') + "/anthropic/v1/messages");
+            request.Headers.TryAddWithoutValidation("api-key", configuration["FOUNDRY_API_KEY"]);
+            request.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
+            request.Content = JsonContent.Create(body);
+            using var response = await http.SendAsync(request, cancellationToken);
+            var reply = await response.Content.ReadAsStringAsync(cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                logger.LogWarning("Foundry returned {Status}: {Body}", (int)response.StatusCode, reply.Length > 300 ? reply[..300] : reply);
+                return null;
+            }
+            using var document = JsonDocument.Parse(reply);
+            if (!document.RootElement.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Array) return null;
+            foreach (var block in content.EnumerateArray())
+            {
+                if (block.TryGetProperty("text", out var text) && text.ValueKind == JsonValueKind.String)
+                    return text.GetString() ?? "";
+            }
+            return null;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            logger.LogWarning(ex, "The Foundry call failed");
+            return null;
+        }
+    }
+}
+
+sealed record SummaryBody(Guid OrganizationId, string? Summary, string? FormAddress, string? RecordLabel, Guid? InstanceId);
+sealed record MessageBody(string? Message);
+sealed record FormChangeBody(Guid OrganizationId, Guid FormId, string? Text);
+sealed record ComputerUseBody(string? Screenshot, string? PageLabel, string? MediaType);

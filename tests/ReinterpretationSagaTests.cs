@@ -96,6 +96,40 @@ public class ReinterpretationSagaTests
     }
 
     [Fact]
+    public async Task A_run_that_finishes_before_its_process_is_stored_still_fails_the_process()
+    {
+        // The worker can finish a run that is not connected before the saga has stored its start. With the
+        // retry the worker endpoints use, the early event is tried again and finds the process.
+        var provider = new ServiceCollection()
+            .AddSingleton(new ReinterpretationTimeouts(TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(30)))
+            .AddMassTransitTestHarness(x =>
+            {
+                x.AddDelayedMessageScheduler();
+                x.AddConfigureEndpointsCallback((_, configurator) => configurator.UseMessageRetry(r => r.Intervals(200, 500, 1000, 2000)));
+                x.AddSagaStateMachine<ReinterpretationStateMachine, ReinterpretationState>();
+                x.UsingInMemory((context, cfg) =>
+                {
+                    cfg.UseDelayedMessageScheduler();
+                    cfg.ConfigureEndpoints(context);
+                });
+            })
+            .BuildServiceProvider(true);
+        await using var _ = provider;
+        var harness = provider.GetRequiredService<ITestHarness>();
+        harness.TestTimeout = TimeSpan.FromSeconds(10);
+        await harness.Start();
+        var saga = harness.GetSagaStateMachineHarness<ReinterpretationStateMachine, ReinterpretationState>();
+        var ids = NewIds();
+
+        await harness.Bus.Publish(new InterpretationFinished(ids.Run, ids.Form, false, null, "Not connected.", ids.Process));
+        await Task.Delay(100);
+        await harness.Bus.Publish(new ReinterpretationStarted(ids.Process, ids.Form, ids.Report, ids.Run, ids.Previous, FreezeMode.Block));
+
+        Assert.NotNull(await saga.Exists(ids.Process, m => m.Failed));
+        Assert.True(await harness.Published.Any<UnfreezeFormFill>(m => m.Context.Message.ProcessId == ids.Process));
+    }
+
+    [Fact]
     public async Task A_run_outside_any_process_is_ignored()
     {
         var (provider, harness, saga) = await StartAsync();

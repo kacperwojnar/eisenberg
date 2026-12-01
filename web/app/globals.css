@@ -184,6 +184,48 @@ section {
 .failed { color: #a32020; }
 .not-run { color: #7a6a1a; }
 
+.banner {
+  margin: 0;
+  padding: 0.6rem 1.5rem;
+  background: #fbeaea;
+  border-bottom: 1px solid #e8c4c4;
+}
+
+.aside-foot .note {
+  color: #bdbdbd;
+  font-size: 0.8rem;
+  margin: 0 0 0.4rem;
+}
+
+aside .role {
+  overflow-wrap: anywhere;
+}
+
+label.row {
+  flex-direction: row;
+  align-items: center;
+  margin: 0.4rem 0;
+}
+
+button.danger {
+  color: #a32020;
+}
+
+.stamp {
+  display: inline-block;
+  font-size: 0.8rem;
+  padding: 0.05rem 0.35rem;
+  border: 1px solid #ccc;
+  margin-left: 0.3rem;
+}
+
+@media (max-width: 800px) {
+  .app { grid-template-columns: 1fr; }
+  .split { grid-template-columns: 1fr; }
+  .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  form, .row { flex-wrap: wrap; }
+}
+
 .shots {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));

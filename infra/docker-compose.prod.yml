@@ -1,8 +1,11 @@
 # Three containers for a deployment. Postgres, RabbitMQ, Foundry, Blob, Content Understanding,
 # Qdrant, Playwright, and Entra are not started here. Their addresses and keys come from ../.env.
-# DEVELOPMENT_AUTH is forced off. Sign-in is Entra, so ENTRA_TENANT_ID and ENTRA_API_CLIENT_ID must be set.
-# PUBLIC_API_URL must be the API address a browser can open.
+# DEVELOPMENT_AUTH is forced off. Sign-in is Entra, so ENTRA_TENANT_ID and ENTRA_API_CLIENT_ID must be set,
+# and ADMIN_EMAILS must name at least one admin, who then adds the other users.
+# PUBLIC_API_URL must be the API address a browser can open, and WEB_ORIGIN the website's public address.
 # The RabbitMQ broker must have the rabbitmq_delayed_message_exchange plugin enabled (see infra/rabbitmq/Dockerfile).
+# File bytes and run screenshots go to Blob Storage when BLOB_CONNECTION_STRING is set, otherwise to the
+# eisenberg-files volume that api and worker share.
 name: eisenberg
 services:
   api:
@@ -15,8 +18,11 @@ services:
     environment:
       DEVELOPMENT_AUTH: "false"
       ASPNETCORE_URLS: http://+:5000
+      FILE_STORAGE_ROOT: /data/files
     ports:
       - "5000:5000"
+    volumes:
+      - eisenberg-files:/data/files
     restart: unless-stopped
 
   worker:
@@ -28,6 +34,9 @@ services:
         required: true
     environment:
       ASPNETCORE_URLS: http://+:5001
+      FILE_STORAGE_ROOT: /data/files
+    volumes:
+      - eisenberg-files:/data/files
     restart: unless-stopped
 
   web:
@@ -42,3 +51,6 @@ services:
     depends_on:
       - api
     restart: unless-stopped
+
+volumes:
+  eisenberg-files:

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 
 namespace Eisenberg.Data;
@@ -39,11 +40,13 @@ public sealed record FillStep(
 public sealed class FormRuntime
 {
     private readonly Dictionary<string, FormType> _types;
+    private readonly List<FormType> _order;
     private readonly Dictionary<string, IReadOnlyList<FormChoice>> _lists;
 
-    private FormRuntime(Dictionary<string, FormType> types)
+    private FormRuntime(Dictionary<string, FormType> types, List<FormType> order)
     {
         _types = types;
+        _order = order;
         _lists = types.Values
             .SelectMany(type => type.OwnProperties)
             .Where(property => property.ChoiceListId is not null)
@@ -56,29 +59,40 @@ public sealed class FormRuntime
         var choices = lists.ToDictionary(list => list.Id, list => (list.Complete, Choices: ReadChoices(list.ChoicesJson)));
         using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(modelJson) ? """{"types":[]}""" : modelJson);
         var types = new Dictionary<string, FormType>(StringComparer.OrdinalIgnoreCase);
-        if (document.RootElement.TryGetProperty("types", out var array))
+        var order = new List<FormType>();
+        if (document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty("types", out var array) && array.ValueKind == JsonValueKind.Array)
         {
             foreach (var node in array.EnumerateArray())
             {
+                if (node.ValueKind != JsonValueKind.Object) continue;
                 var name = Text(node, "name");
-                if (name.Length == 0) continue;
+                if (name.Length == 0 || types.ContainsKey(name)) continue;
                 var properties = new List<FormProperty>();
-                if (node.TryGetProperty("properties", out var propertyNodes))
+                if (node.TryGetProperty("properties", out var propertyNodes) && propertyNodes.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var property in propertyNodes.EnumerateArray())
-                        properties.Add(ReadProperty(property, choices));
+                    {
+                        if (property.ValueKind != JsonValueKind.Object) continue;
+                        var read = ReadProperty(property, choices);
+                        if (read.Name.Length > 0) properties.Add(read);
+                    }
                 }
-                types[name] = new FormType(
+                var type = new FormType(
                     name,
                     Optional(node, "subclassOf"),
                     node.TryGetProperty("repeated", out var repeated) && repeated.ValueKind == JsonValueKind.True,
                     properties);
+                types[name] = type;
+                order.Add(type);
             }
         }
-        return new FormRuntime(types);
+        return new FormRuntime(types, order);
     }
 
     public bool HasType(string name) => _types.ContainsKey(name);
+
+    /// <summary>Every type in the order the model lists them.</summary>
+    public IReadOnlyList<FormType> Types => _order;
 
     public IReadOnlyList<FormProperty> PropertiesOf(string typeName, string? subclassName)
     {
@@ -107,7 +121,6 @@ public sealed class FormRuntime
     public IReadOnlyList<FieldProblem> Problems(string typeName, string? subclassName, IReadOnlyDictionary<string, string?> values)
     {
         var problems = new List<FieldProblem>();
-        var type = string.IsNullOrWhiteSpace(subclassName) ? typeName : subclassName;
         if (!_types.ContainsKey(typeName))
             problems.Add(new FieldProblem(null, $"Unknown type {typeName}."));
         if (!string.IsNullOrWhiteSpace(subclassName) && !_types.ContainsKey(subclassName))
@@ -122,14 +135,33 @@ public sealed class FormRuntime
             if (empty) continue;
             if (property.ChoiceListComplete && property.Choices.Count > 0 && !property.Choices.Any(choice => Same(choice.Value, value) || Same(choice.Text, value)))
                 problems.Add(new FieldProblem(property.Name, $"{property.Name} is not one of the stored choices."));
-            if (property.Kind == "number" && !double.TryParse(value, out _))
+            if (property.Kind == "number" && !IsNumber(value))
                 problems.Add(new FieldProblem(property.Name, $"{property.Name} is not a number."));
-            if (property.Kind == "date" && !DateOnly.TryParse(value, out _))
+            if (property.Kind == "date" && !IsDate(value))
                 problems.Add(new FieldProblem(property.Name, $"{property.Name} is not a date."));
         }
-        if (!string.IsNullOrWhiteSpace(subclassName) && !string.Equals(subclassName, type, StringComparison.OrdinalIgnoreCase) && !_types.ContainsKey(type))
-            problems.Add(new FieldProblem(null, $"Unknown type {type}."));
         return problems;
+    }
+
+    private static readonly string[] DateFormats =
+        ["yyyy-MM-dd", "yyyy/MM/dd", "dd.MM.yyyy", "d.M.yyyy", "dd/MM/yyyy", "d/M/yyyy", "dd-MM-yyyy", "MM/dd/yyyy", "yyyy.MM.dd"];
+
+    /// <summary>A number in either decimal notation, 12.5 or 12,5, independent of the server's culture.</summary>
+    public static bool IsNumber(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        var text = value.Trim().Replace(" ", "").Replace(" ", "");
+        return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out _)
+            || double.TryParse(text.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out _);
+    }
+
+    /// <summary>An ISO date or a common day-month-year form, independent of the server's culture.</summary>
+    public static bool IsDate(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        var text = value.Trim();
+        return DateOnly.TryParseExact(text, DateFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out _)
+            || DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out _);
     }
 
     public IReadOnlyList<FillStep> Plan(string typeName, string? subclassName, IReadOnlyDictionary<string, string?> values)

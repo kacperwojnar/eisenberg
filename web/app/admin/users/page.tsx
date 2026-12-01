@@ -1,7 +1,7 @@
 "use client";
 
 import { FormEvent, useEffect, useState } from "react";
-import { api } from "../../../lib/api";
+import { api, attempt } from "../../../lib/api";
 
 type Organization = { id: string; name: string };
 type User = {
@@ -19,6 +19,7 @@ export default function UsersPage() {
   const [role, setRole] = useState("user");
   const [selected, setSelected] = useState<string[]>([]);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [addTo, setAddTo] = useState<Record<string, string>>({});
 
   function nameOf(id: string) {
@@ -38,44 +39,60 @@ export default function UsersPage() {
     setSelected((current) => current.includes(id) ? current.filter((x) => x !== id) : [...current, id]);
   }
 
+  function run(work: () => Promise<unknown>, done: string) {
+    setError("");
+    setNotice("");
+    return attempt(async () => {
+      await work();
+      setNotice(done);
+      await load();
+    }, setError);
+  }
+
   async function create(event: FormEvent) {
     event.preventDefault();
-    await api("/users", {
+    if (selected.length === 0) {
+      setError("Choose at least one organization.");
+      return;
+    }
+    const created = await run(() => api("/users", {
       method: "POST",
       body: JSON.stringify({ email, role, organizationIds: selected })
-    });
-    setEmail("");
-    setSelected([]);
-    await load();
+    }), "User created. They sign in with this email address.");
+    if (created) {
+      setEmail("");
+      setSelected([]);
+    }
   }
 
   async function addOrganization(id: string) {
     const organizationId = addTo[id];
     if (!organizationId) return;
-    await api(`/users/${id}/organizations`, { method: "POST", body: JSON.stringify({ organizationId }) });
-    await load();
+    if (await run(() => api(`/users/${id}/organizations`, { method: "POST", body: JSON.stringify({ organizationId }) }), "Organization added."))
+      setAddTo((current) => ({ ...current, [id]: "" }));
   }
 
-  async function setSwitch(id: string, enabled: boolean | null) {
-    await api(`/users/${id}/content-understanding`, {
+  function setSwitch(id: string, enabled: boolean | null) {
+    return run(() => api(`/users/${id}/content-understanding`, {
       method: "PUT",
       body: JSON.stringify({ enabled })
-    });
-    await load();
+    }), "Reading switch saved. Files this user uploaded that have no reading yet are read again.");
   }
 
   return (
-    <main>
+    <main className="wide">
       <h1>Users</h1>
-      {error && <p>{error}</p>}
+      <p className="note">A user signs in with this email address. A user belongs to one or more organizations; membership is added here and not removed in this version.</p>
+      {error && <p className="failed">{error}</p>}
+      {notice && <p className="note">{notice}</p>}
       <form onSubmit={create}>
-        <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email" required />
-        <select value={role} onChange={(e) => setRole(e.target.value)}>
+        <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email" type="email" required maxLength={320} />
+        <select value={role} onChange={(e) => setRole(e.target.value)} aria-label="Role">
           <option value="user">user</option>
           <option value="admin">admin</option>
         </select>
         {organizations.map((organization) => (
-          <label key={organization.id}>
+          <label key={organization.id} className="row">
             <input type="checkbox" checked={selected.includes(organization.id)} onChange={() => toggle(organization.id)} />
             {organization.name}
           </label>
@@ -85,34 +102,41 @@ export default function UsersPage() {
       <table>
         <thead><tr><th>Email</th><th>Role</th><th>Organizations</th><th>Content Understanding</th></tr></thead>
         <tbody>
-          {users.map((user) => (
-            <tr key={user.id}>
-              <td>{user.email}</td>
-              <td>{user.role}</td>
-              <td>
-                {user.organizationIds.map(nameOf).join(", ") || "none"}
-                <form className="row" onSubmit={(event) => { event.preventDefault(); addOrganization(user.id); }}>
-                  <select value={addTo[user.id] || ""} onChange={(e) => setAddTo((current) => ({ ...current, [user.id]: e.target.value }))}>
-                    <option value="">Add to</option>
-                    {organizations.filter((organization) => !user.organizationIds.includes(organization.id)).map((organization) => (
-                      <option key={organization.id} value={organization.id}>{organization.name}</option>
-                    ))}
+          {users.map((user) => {
+            const missing = organizations.filter((organization) => !user.organizationIds.includes(organization.id));
+            return (
+              <tr key={user.id}>
+                <td>{user.email}</td>
+                <td>{user.role}</td>
+                <td>
+                  {user.organizationIds.map(nameOf).join(", ") || "none"}
+                  {missing.length > 0 && (
+                    <form className="row" onSubmit={(event) => { event.preventDefault(); addOrganization(user.id); }}>
+                      <select value={addTo[user.id] || ""} onChange={(e) => setAddTo((current) => ({ ...current, [user.id]: e.target.value }))} aria-label="Add to organization">
+                        <option value="">Add to</option>
+                        {missing.map((organization) => (
+                          <option key={organization.id} value={organization.id}>{organization.name}</option>
+                        ))}
+                      </select>
+                      <button type="submit" disabled={!addTo[user.id]}>Add</button>
+                    </form>
+                  )}
+                </td>
+                <td>
+                  <select
+                    aria-label="Content Understanding for this user"
+                    value={user.contentUnderstandingEnabled === null ? "" : String(user.contentUnderstandingEnabled)}
+                    onChange={(e) => setSwitch(user.id, e.target.value === "" ? null : e.target.value === "true")}
+                  >
+                    <option value="">unset (use the switch for everyone)</option>
+                    <option value="true">on</option>
+                    <option value="false">off</option>
                   </select>
-                  <button type="submit">Add</button>
-                </form>
-              </td>
-              <td>
-                <select
-                  value={user.contentUnderstandingEnabled === null ? "" : String(user.contentUnderstandingEnabled)}
-                  onChange={(e) => setSwitch(user.id, e.target.value === "" ? null : e.target.value === "true")}
-                >
-                  <option value="">unset</option>
-                  <option value="true">on</option>
-                  <option value="false">off</option>
-                </select>
-              </td>
-            </tr>
-          ))}
+                </td>
+              </tr>
+            );
+          })}
+          {users.length === 0 && <tr><td colSpan={4}>No users yet.</td></tr>}
         </tbody>
       </table>
     </main>

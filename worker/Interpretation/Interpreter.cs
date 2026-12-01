@@ -28,7 +28,7 @@ sealed class Interpreter(IServiceProvider services, IConfiguration configuration
             run.StatusText = "Not connected. Empty settings: " + string.Join(", ", missing) + ".";
             run.FinishedAt = DateTimeOffset.UtcNow;
             run.ReportJson = new JsonObject { ["stoppedBecause"] = "not-connected", ["missingSettings"] = new JsonArray(missing.Select(name => (JsonNode?)name).ToArray()) }.ToJsonString();
-            await bus.Publish(new InterpretationFinished(run.Id, run.FormId, false, null, run.StatusText), cancellationToken);
+            await bus.Publish(new InterpretationFinished(run.Id, run.FormId, false, null, run.StatusText, run.Form.FillFrozenByProcessId), cancellationToken);
             await db.SaveChangesAsync(cancellationToken);
             return;
         }
@@ -44,7 +44,7 @@ sealed class Interpreter(IServiceProvider services, IConfiguration configuration
         var http = httpFactory.CreateClient("interpretation");
         var agent = ChatModels.Create(http, endpoint, apiKey, agentDeployment);
         var builder = ChatModels.Create(http, endpoint, apiKey, builderDeployment);
-        var recorder = new RunRecorder(db, bus, run, StorageRoot());
+        var recorder = new RunRecorder(db, bus, run, StoredFiles.Root(configuration["FILE_STORAGE_ROOT"]), configuration["BLOB_CONNECTION_STRING"]);
         var ledger = new Ledger();
         var clock = Stopwatch.StartNew();
         BrowserSession? session = null;
@@ -120,7 +120,7 @@ sealed class Interpreter(IServiceProvider services, IConfiguration configuration
                     ? $"Finished. Draft model {number} is ready for review."
                     : $"Finished with gaps ({outcome?.StoppedBecause}). Draft model {number} is ready for review.";
             }
-            await bus.Publish(new InterpretationFinished(run.Id, run.FormId, run.Status == RunStatus.Finished, modelId, run.StatusText), cancellationToken);
+            await bus.Publish(new InterpretationFinished(run.Id, run.FormId, run.Status == RunStatus.Finished, modelId, run.StatusText, run.Form.FillFrozenByProcessId), cancellationToken);
             await db.SaveChangesAsync(cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -132,7 +132,8 @@ sealed class Interpreter(IServiceProvider services, IConfiguration configuration
             failed.StatusText = "Failed: " + Json.Trim(ex.Message, 300);
             failed.FinishedAt = DateTimeOffset.UtcNow;
             failed.ReportJson = Report.Build(ledger, outcome, built, agent, builder, clock.Elapsed, ex.Message).ToJsonString();
-            await bus.Publish(new InterpretationFinished(failed.Id, failed.FormId, false, null, failed.StatusText), CancellationToken.None);
+            var holder = await db.Forms.Where(f => f.Id == failed.FormId).Select(f => f.FillFrozenByProcessId).SingleOrDefaultAsync(CancellationToken.None);
+            await bus.Publish(new InterpretationFinished(failed.Id, failed.FormId, false, null, failed.StatusText, holder), CancellationToken.None);
             await db.SaveChangesAsync(CancellationToken.None);
         }
         finally
@@ -144,29 +145,27 @@ sealed class Interpreter(IServiceProvider services, IConfiguration configuration
 
     private int Number(string name, int fallback) =>
         int.TryParse(configuration[name], out var value) && value > 0 ? value : fallback;
-
-    private string StorageRoot() =>
-        configuration["FILE_STORAGE_ROOT"] is { Length: > 0 } root
-            ? root
-            : Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "data", "files"));
 }
 
-sealed class RunRecorder(EisenbergDb db, IPublishEndpoint bus, InterpretationRun run, string storageRoot) : IRunRecorder
+/// <summary>
+/// Keeps the screenshots, inventories and actions of a run. They go where the uploaded files go (Blob
+/// when connected, the shared folder otherwise), so the API can serve them in any deployment.
+/// </summary>
+sealed class RunRecorder(EisenbergDb db, IPublishEndpoint bus, InterpretationRun run, string storageRoot, string? blobConnection) : IRunRecorder
 {
     private int _sequence;
 
+    private Task<string> StoreAsync(string name, byte[] bytes, CancellationToken cancellationToken) =>
+        StoredFiles.SaveAsync(blobConnection, storageRoot, $"runs/{run.Id}/{name}", new MemoryStream(bytes), cancellationToken);
+
     public async Task OnStateAsync(PageState state, McpImage? screenshot, CancellationToken cancellationToken)
     {
-        if (screenshot is null) return;
-        var directory = Path.Combine(storageRoot, "runs", run.Id.ToString());
-        Directory.CreateDirectory(directory);
+        if (screenshot is null || screenshot.Base64.Length == 0) return;
         var sequence = ++_sequence;
         var caption = $"State {state.Index + 1}, step {state.Step + 1}: {state.Headings.LastOrDefault() ?? state.Title}";
         var extension = screenshot.MimeType.Contains("png", StringComparison.OrdinalIgnoreCase) ? "png" : "jpg";
-        var image = Path.Combine(directory, $"{sequence:D4}.{extension}");
-        await File.WriteAllBytesAsync(image, Convert.FromBase64String(screenshot.Base64), cancellationToken);
-        var inventory = Path.Combine(directory, $"{sequence:D4}.json");
-        await File.WriteAllTextAsync(inventory, state.Raw.ToJsonString(), cancellationToken);
+        var image = await StoreAsync($"{sequence:D4}.{extension}", Convert.FromBase64String(screenshot.Base64), cancellationToken);
+        var inventory = await StoreAsync($"{sequence:D4}.json", System.Text.Encoding.UTF8.GetBytes(state.Raw.ToJsonString()), cancellationToken);
         db.RunArtifacts.Add(Artifact(sequence, "screenshot", caption, image, screenshot.MimeType.Length > 0 ? screenshot.MimeType : "image/jpeg"));
         db.RunArtifacts.Add(Artifact(sequence, "inventory", caption, inventory, "application/json"));
         await db.SaveChangesAsync(cancellationToken);
@@ -174,9 +173,6 @@ sealed class RunRecorder(EisenbergDb db, IPublishEndpoint bus, InterpretationRun
 
     public async Task SaveActionsAsync(Ledger ledger, CancellationToken cancellationToken)
     {
-        var directory = Path.Combine(storageRoot, "runs", run.Id.ToString());
-        Directory.CreateDirectory(directory);
-        var path = Path.Combine(directory, "actions.json");
         var actions = new JsonArray(ledger.Actions.Select(action => (JsonNode?)new JsonObject
         {
             ["sequence"] = action.Sequence,
@@ -187,7 +183,7 @@ sealed class RunRecorder(EisenbergDb db, IPublishEndpoint bus, InterpretationRun
             ["stateBefore"] = action.StateBefore,
             ["stateAfter"] = action.StateAfter
         }).ToArray());
-        await File.WriteAllTextAsync(path, actions.ToJsonString(), cancellationToken);
+        var path = await StoreAsync("actions.json", System.Text.Encoding.UTF8.GetBytes(actions.ToJsonString()), cancellationToken);
         db.RunArtifacts.Add(Artifact(++_sequence, "actions", "Recorded actions", path, "application/json"));
         await db.SaveChangesAsync(cancellationToken);
     }

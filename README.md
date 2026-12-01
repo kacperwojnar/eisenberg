@@ -180,9 +180,10 @@ Messaging is MassTransit 8.5 over RabbitMQ, with a transactional outbox in Postg
 
 | Queue | Meaning |
 |---|---|
-| `file-uploaded` | A file was stored. The worker should read it and rebuild records. A failed read is tried again an hour later. |
+| `file-uploaded` | A file was stored, or a reading switch now allows it. The worker reads it, indexes it, and asks for the organization's records to be rebuilt. A failed read is tried again an hour later. |
+| `file-deleted` | A user deleted a file. The worker removes its fragments from Qdrant and asks for the organization's records to be rebuilt without it. |
 | `form-interpretation-requested` | The admin started an interpretation. The worker should open the form. |
-| `organization-records-rebuild-requested` | A model was published to an organization. The worker should rebuild that organization's records for the model. |
+| `organization-records-rebuild-requested` | A model was published to an organization, or its documents changed. The worker rebuilds that organization's records for the model. Every record build goes through this queue, one at a time. |
 | `form-reinterpretation` | The reinterpretation process after a form-change report (decision 24): freeze filling, interpret, review, migrate records, publish, unfreeze. |
 | `propose-migration`, `apply-reinterpretation`, `unfreeze-form-fill` | The steps of that process that change data. |
 | `records-change-feed`, `records-audit` | Two listeners for a finished rebuild: the change feed the records page and the extension poll, and the audit log. |
@@ -193,13 +194,13 @@ The broker needs the RabbitMQ delayed-message exchange plugin. `infra/rabbitmq/D
 
 ## What each part owns
 
-**`web`** is Next.js and React, in English. The admin panel is the overview of work that is waiting, organizations, users, forms, reports, and document reading. The user panel is documents, records, filled forms, and settings. A form page shows the run, the live view while a sign-in is waiting, the report, the screenshots, the editable draft, the choice lists, and publishing. The website does not upload files for an admin, and it does not edit or delete a filled-form note.
+**`web`** is Next.js and React, in English. The admin panel is the overview of work that is waiting, organizations, users, forms, reports, document reading, and the activity of record rebuilds with the audit log. The user panel is documents, records, filled forms, and settings. A form page shows the run, the live view while a sign-in is waiting, the report, the screenshots, the editable draft, the choice lists, and publishing. The website does not upload files for an admin, and it does not edit or delete a filled-form note.
 
 **`api`** is ASP.NET Core on .NET 11. It owns organizations, users, memberships, settings text, file metadata, filled-form notes, settings reports, form-change reports, forms, runs, model versions, choice lists, and publications. Upload stores the bytes, inserts the row, and publishes `file-uploaded`. Starting an interpretation inserts the run and publishes `form-interpretation-requested`. Publishing a model saves the publication together with one rebuild request per organization. Starting a reinterpretation from a form-change report freezes filling for that form and starts the process. The admin's review decisions are events for that process. Every publish goes through the outbox, and the API's delivery service sends it on. The API does not open the form and does not read the document. It also exposes one chat endpoint, and only the extension may call it.
 
 **`worker`** is the other .NET 11 process. For a file it sets the status to processing, decides from the three Content Understanding switches whether to read it, calls Content Understanding, writes Qdrant, and builds records. For an interpretation it drives the remote browser, keeps every state and every action so the pass can be repeated if the browser session dies, asks Sonnet for the model, checks the draft, and stores the report. It also hosts the reinterpretation process and the consumers that propose and apply record migrations, rebuild records, and handle deadlines and notices. It does not serve the website or the extension.
 
-**`extension`** is Manifest V3. The user selects one record of the published model. The extension enters it into the open tab. It does not open that page, does not hold service keys, and does not start an interpretation.
+**`extension`** is Manifest V3. The user selects one record of the published model. The extension enters it into the open tab, one step of a multi-step form at a time, and reads each value back. It does not open that page, does not hold service keys, and does not start an interpretation. A small box in the side panel sends a question to `POST /chat`.
 
 **`data`** is the EF Core library behind both services: the tables above, plus the global Content Understanding switch.
 
@@ -244,7 +245,7 @@ When the endpoint or the key is empty, none of these calls are made. A plain-tex
 | Concern | What it is, and why it is here |
 |---|---|
 | Screens | React and Next.js. Two roles, admin and user. |
-| Login | Microsoft Entra External ID, because the users are customers. Until both Entra values are set, and only while development login is on, a header selects a seeded admin or a seeded user. |
+| Login | Microsoft Entra External ID, because the users are customers. Until both Entra values are set, and only while development login is on, a header selects a seeded admin or a seeded user. `ADMIN_EMAILS` names the first admins of a deployment. |
 | Services | .NET 11 and ASP.NET Core, one container each for `api` and `worker`. |
 | Website container | The Next.js application. It is not a microservice. |
 | Database | PostgreSQL through EF Core. Neon when `DATABASE_URL` points there. A Postgres container is the local stand-in. |
@@ -260,19 +261,57 @@ Empty settings mean that step is not connected. The process still starts. An int
 
 ## Running it
 
+### Everything in Docker
+
 Locally, Postgres and RabbitMQ come up with the three containers, and the development switch stays available:
 
 ```text
-docker compose -f infra/docker-compose.yml up
+docker compose -f infra/docker-compose.yml up --build
 ```
+
+Open http://localhost:3000. The sidebar switches between the seeded admin (`admin@eisenberg.local`) and the seeded user (`user@eisenberg.local`), who belongs to the two seeded organizations, North and South. RabbitMQ's management page is http://localhost:15672 (user and password `eisenberg`). Service keys are optional: copy `.env.example` to `.env` and fill in what exists. Without them, an interpretation is marked not connected, and plain-text documents are still read locally and matched to records.
+
+### Services on the machine
+
+With Postgres and RabbitMQ from the same Compose file (`docker compose -f infra/docker-compose.yml up postgres rabbitmq`), the services run from source. `appsettings.Development.json` already points at those two.
+
+```text
+dotnet run --project api      # http://localhost:5000
+dotnet run --project worker
+cd web && npm ci && npm run dev   # http://localhost:3000
+```
+
+The API and the worker create the database schema when they start, whichever comes first. File bytes and run screenshots go to `data/files` at the repository root until `BLOB_CONNECTION_STRING` is set.
+
+### The extension
+
+In Chrome or Edge, open the extensions page, turn on developer mode, choose "Load unpacked", and pick the `extension` folder. The options page opens: enter the website address (`http://localhost:3000` locally). Open the website once; the extension takes the account and the API address from it. Then open a published form in a tab, open the side panel, choose a record, and press Fill. A multi-step form is filled one step at a time: move to the next step and press Fill again.
+
+### A deployment
 
 For a real deployment, development login is off. Postgres, RabbitMQ (with the delayed-message exchange plugin), and the Azure services are expected to already exist. Their addresses are the environment, not this Compose file.
 
 ```text
-docker compose -f infra/docker-compose.prod.yml up
+docker compose -f infra/docker-compose.prod.yml up --build -d
 ```
 
-The same three workloads are described for Kubernetes in [infra/k8s/eisenberg.yaml](infra/k8s/eisenberg.yaml).
+Before the first start:
+
+1. In Entra External ID, register one application of the single-page type with the redirect URI `{website}/login`, and allow the `openid`, `email` and `profile` scopes. Put the tenant id and the application (client) id in `ENTRA_TENANT_ID` and `ENTRA_API_CLIENT_ID`. The website signs in with authorization code and PKCE and sends the id token to the API.
+2. Put the email of at least one admin in `ADMIN_EMAILS`. The API creates that admin when it starts; the admin then creates organizations and users on the website. A person whose email is not a user gets "This account is not a user".
+3. Set `PUBLIC_API_URL` (the API address a browser can open) and `WEB_ORIGIN` (the website address, allowed by the API's CORS policy). Users enter the website address in the extension options.
+4. Set `BLOB_CONNECTION_STRING`. Without it the Compose file keeps bytes in a volume shared by `api` and `worker`, which does not work across Kubernetes pods.
+
+The same three workloads are described for Kubernetes in [infra/k8s/eisenberg.yaml](infra/k8s/eisenberg.yaml), with health probes. `GET /health` on the API and on the worker checks the database; `GET /healthz` on the website answers without calling the API. The worker runs as one replica, because record rebuilds run one at a time.
+
+### Tests
+
+```text
+dotnet test tests/Eisenberg.Tests.csproj
+cd tools/rehearse && npm ci && node fill.mjs
+```
+
+The first runs the .NET tests. The second runs the extension's own fill function against a small page and checks that each value reads back.
 
 ## Python tools
 

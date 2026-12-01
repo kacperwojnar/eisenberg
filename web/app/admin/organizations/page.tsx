@@ -1,7 +1,7 @@
 "use client";
 
 import { FormEvent, useEffect, useState } from "react";
-import { api } from "../../../lib/api";
+import { api, attempt } from "../../../lib/api";
 
 type Organization = { id: string; name: string; settingsText: string };
 
@@ -9,6 +9,7 @@ export default function OrganizationsPage() {
   const [rows, setRows] = useState<Organization[]>([]);
   const [name, setName] = useState("");
   const [selected, setSelected] = useState("");
+  const [rename, setRename] = useState("");
   const [settings, setSettings] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -16,7 +17,7 @@ export default function OrganizationsPage() {
   async function load() {
     const next = await api<Organization[]>("/organizations");
     setRows(next);
-    setSelected((current) => current || next[0]?.id || "");
+    setSelected((current) => (next.some((row) => row.id === current) ? current : next[0]?.id || ""));
   }
 
   useEffect(() => {
@@ -24,33 +25,47 @@ export default function OrganizationsPage() {
   }, []);
 
   useEffect(() => {
-    setSettings(rows.find((row) => row.id === selected)?.settingsText ?? "");
+    const row = rows.find((item) => item.id === selected);
+    setSettings(row?.settingsText ?? "");
+    setRename(row?.name ?? "");
   }, [selected, rows]);
+
+  function run(work: () => Promise<unknown>, done: string) {
+    setError("");
+    setNotice("");
+    return attempt(async () => {
+      await work();
+      setNotice(done);
+      await load();
+    }, setError);
+  }
 
   async function create(event: FormEvent) {
     event.preventDefault();
-    setError("");
-    await api("/organizations", { method: "POST", body: JSON.stringify({ name }) });
-    setName("");
-    setNotice("Organization created.");
-    await load();
+    if (await run(() => api("/organizations", { method: "POST", body: JSON.stringify({ name }) }), "Organization created."))
+      setName("");
   }
 
-  async function save(event: FormEvent) {
+  function save(event: FormEvent) {
     event.preventDefault();
-    setError("");
-    await api(`/organizations/${selected}/settings`, { method: "PUT", body: JSON.stringify({ text: settings }) });
-    setNotice("Settings replaced.");
-    await load();
+    return run(() => api(`/organizations/${selected}/settings`, { method: "PUT", body: JSON.stringify({ text: settings }) }), "Settings replaced. Open reports for this organization are marked handled.");
   }
+
+  function saveName(event: FormEvent) {
+    event.preventDefault();
+    return run(() => api(`/organizations/${selected}`, { method: "PUT", body: JSON.stringify({ name: rename }) }), "Organization renamed.");
+  }
+
+  const current = rows.find((row) => row.id === selected);
 
   return (
     <main>
       <h1>Organizations</h1>
-      {error && <p>{error}</p>}
+      <p className="note">An organization is a group of users. Its settings text is what users compare a form against; they report what does not match.</p>
+      {error && <p className="failed">{error}</p>}
       {notice && <p className="note">{notice}</p>}
       <form onSubmit={create}>
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Name" required />
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Name" required maxLength={200} />
         <button type="submit">Create</button>
       </form>
       <table>
@@ -59,17 +74,27 @@ export default function OrganizationsPage() {
           {rows.map((row) => (
             <tr key={row.id}>
               <td>{row.name}</td>
-              <td><button type="button" onClick={() => setSelected(row.id)}>Settings</button></td>
+              <td>{row.id === selected ? "Open below" : <button type="button" onClick={() => setSelected(row.id)}>Open</button>}</td>
             </tr>
           ))}
+          {rows.length === 0 && <tr><td colSpan={2}>No organizations yet.</td></tr>}
         </tbody>
       </table>
-      {selected && (
-        <form className="stack" onSubmit={save}>
-          <h2>{rows.find((row) => row.id === selected)?.name}</h2>
-          <textarea value={settings} onChange={(e) => setSettings(e.target.value)} rows={5} />
-          <button type="submit">Replace settings</button>
-        </form>
+      {current && (
+        <>
+          <form onSubmit={saveName}>
+            <h2>{current.name}</h2>
+            <input value={rename} onChange={(e) => setRename(e.target.value)} required maxLength={200} aria-label="New name" />
+            <button type="submit" disabled={rename.trim() === current.name}>Rename</button>
+          </form>
+          <form className="stack" onSubmit={save}>
+            <label>
+              Settings
+              <textarea value={settings} onChange={(e) => setSettings(e.target.value)} rows={6} />
+            </label>
+            <button type="submit">Replace settings</button>
+          </form>
+        </>
       )}
     </main>
   );

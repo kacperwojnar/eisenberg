@@ -1,13 +1,13 @@
 const records = document.getElementById("records");
 const status = document.getElementById("status");
 const fill = document.getElementById("fill");
+const account = document.getElementById("account");
 
-let formModel = { properties: [] };
 let selected = null;
 
 async function apiBase() {
   const stored = await chrome.storage.sync.get({ apiBase: "http://localhost:5000" });
-  return stored.apiBase;
+  return String(stored.apiBase || "http://localhost:5000").replace(/\/+$/, "");
 }
 
 async function authHeaders(json) {
@@ -19,8 +19,49 @@ async function authHeaders(json) {
   return headers;
 }
 
+/** Calls the API. A network failure becomes a sentence instead of a TypeError. */
+async function call(path, { method = "GET", body } = {}) {
+  const base = await apiBase();
+  try {
+    return await fetch(base + path, {
+      method,
+      headers: await authHeaders(body !== undefined),
+      body: body === undefined ? undefined : JSON.stringify(body)
+    });
+  } catch {
+    throw new Error(`The API is not reachable at ${base}. Open the eisenberg website once, or set the address in the extension options.`);
+  }
+}
+
+async function errorText(response) {
+  const text = (await response.text().catch(() => "")).trim();
+  if (text) {
+    try {
+      const body = JSON.parse(text);
+      return body.message || body.detail || body.title || text;
+    } catch {
+      return text.replace(/^"|"$/g, "");
+    }
+  }
+  return `The API answered ${response.status}.`;
+}
+
 function show(text) {
   status.textContent = text;
+}
+
+function formKey(address) {
+  try {
+    const url = new URL(address);
+    return (url.origin + url.pathname).replace(/\/+$/, "").toLowerCase();
+  } catch {
+    return String(address || "").toLowerCase();
+  }
+}
+
+async function activeTab() {
+  const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  return tabs.find((item) => item.url && /^https?:/i.test(item.url)) || null;
 }
 
 async function load() {
@@ -29,14 +70,13 @@ async function load() {
   fill.disabled = true;
   let response;
   try {
-    response = await fetch(await apiBase() + "/form-instances", { headers: await authHeaders(false) });
-  } catch {
-    show("The API is not running.");
+    response = await call("/form-instances");
+  } catch (error) {
+    show(error.message);
     return;
   }
-  const account = document.getElementById("account");
   if (response.status === 401) {
-    if (account) account.textContent = "Open the website and sign in. This extension uses that account.";
+    account.textContent = "Open the eisenberg website and sign in. This extension uses that account.";
     show("Sign in on the website first.");
     return;
   }
@@ -45,167 +85,311 @@ async function load() {
     return;
   }
   if (!response.ok) {
-    show("No records yet.");
+    show(await errorText(response));
     return;
   }
-  const me = await fetch(await apiBase() + "/me", { headers: await authHeaders(false) });
-  if (account && me.ok) {
-    const person = await me.json();
-    account.textContent = person.email;
-  }
-  const body = await response.json();
-  formModel = body.model || { properties: [] };
-  const instances = body.instances || [];
+  const me = await call("/me").catch(() => null);
+  if (me?.ok) account.textContent = "Signed in as " + (await me.json()).email;
+
+  const instances = (await response.json()).instances || [];
   if (instances.length === 0) {
-    show("No records yet.");
+    show("No records yet. Import documents on the website, or add a record there.");
     return;
   }
+  const tab = await activeTab();
+  const here = tab ? formKey(tab.url) : "";
+  const groups = new Map();
   for (const instance of instances) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "record";
-    button.textContent = instance.formAddress
-      ? `${instance.label || instance.typeName} · ${instance.formAddress}`
-      : `${instance.label || instance.typeName} · ${instance.typeName}`;
-    button.addEventListener("click", () => {
-      selected = instance;
-      for (const other of records.querySelectorAll("button")) other.setAttribute("aria-pressed", "false");
-      button.setAttribute("aria-pressed", "true");
-      fill.disabled = false;
-    });
-    records.appendChild(button);
+    const key = `${instance.organizationName}\u0000${instance.formAddress}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(instance);
+  }
+  const ordered = [...groups.values()].sort((left, right) =>
+    Number(formKey(right[0].formAddress) === here) - Number(formKey(left[0].formAddress) === here));
+  for (const items of ordered) {
+    const first = items[0];
+    const heading = document.createElement("h2");
+    const matches = here && formKey(first.formAddress) === here;
+    heading.className = matches ? "here" : "";
+    heading.textContent = `${first.organizationName} · ${first.formAddress}${matches ? " (the open page)" : ""}${first.frozen ? " · being updated" : ""}`;
+    records.appendChild(heading);
+    for (const instance of items) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "record";
+      button.setAttribute("aria-pressed", "false");
+      button.textContent = instance.label || instance.typeName;
+      const detail = document.createElement("small");
+      detail.textContent = instance.subclassName || instance.typeName;
+      button.appendChild(detail);
+      button.addEventListener("click", () => {
+        selected = instance;
+        for (const other of records.querySelectorAll("button.record")) other.setAttribute("aria-pressed", "false");
+        button.setAttribute("aria-pressed", "true");
+        fill.disabled = false;
+        show(instance.frozen && instance.freezeMode !== "warn" ? "This form is being updated. Filling is paused until the new model is published." : "");
+      });
+      records.appendChild(button);
+    }
   }
   show("");
 }
 
-async function openTab() {
-  const tabs = await chrome.tabs.query({ active: true });
-  return tabs.find((item) => item.url && /^https?:/i.test(item.url));
+async function reportChange(organizationId, formId, text) {
+  if (!formId) return false;
+  const response = await call("/form-changes", { method: "POST", body: { organizationId, formId, text } }).catch(() => null);
+  return !!response?.ok;
+}
+
+/** Which step of a multi-step form is open: the step whose labels the page shows best. */
+function currentStep(steps, missing) {
+  const byStep = new Map();
+  for (const step of steps) {
+    if (step.shownConditionally || !step.pageText) continue;
+    const number = step.step || 1;
+    if (!byStep.has(number)) byStep.set(number, { labels: 0, found: 0 });
+    const entry = byStep.get(number);
+    entry.labels++;
+    if (!missing.includes(step.pageText)) entry.found++;
+  }
+  let best = { number: steps[0]?.step || 1, share: byStep.size === 0 ? 1 : 0 };
+  for (const [number, entry] of [...byStep.entries()].sort((a, b) => a[0] - b[0])) {
+    const share = entry.found / entry.labels;
+    if (share > best.share) best = { number, share };
+  }
+  return best;
+}
+
+async function send(target, method, params) {
+  return chrome.debugger.sendCommand(target, method, params);
+}
+
+async function evaluate(target, fn, argument) {
+  const result = await send(target, "Runtime.evaluate", {
+    expression: `(${fn})(${JSON.stringify(argument)})`,
+    returnByValue: true
+  });
+  if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || "The page refused the script.");
+  return result.result?.value;
+}
+
+/** Computer use: the model looks at a screenshot and returns a point; the extension clicks it and, for a text field, types. */
+async function fillFromScreen(target, step) {
+  if (!step.pageText) return null;
+  const ratio = (await evaluate(target, () => window.devicePixelRatio || 1, null)) || 1;
+  const shot = await send(target, "Page.captureScreenshot", { format: "jpeg", quality: 70 });
+  const response = await call("/computer-use", { method: "POST", body: { screenshot: shot.data, pageLabel: step.pageText, mediaType: "image/jpeg" } });
+  if (!response.ok) return null;
+  const point = await response.json();
+  if (!point.found) return null;
+  const x = point.x / ratio;
+  const y = point.y / ratio;
+  await send(target, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+  await send(target, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+  await send(target, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+  const typed = !step.optionTexts?.length && !["choice", "multi-choice", "boolean", "file"].includes(step.kind);
+  if (!typed) return "clicked where the model pointed";
+  await evaluate(target, () => {
+    const element = document.activeElement;
+    if (element && typeof element.select === "function") element.select();
+  }, null);
+  await send(target, "Input.insertText", { text: String(step.value ?? "") });
+  return "typed where the model pointed";
 }
 
 fill.addEventListener("click", async () => {
   if (!selected) return;
   if (!chrome.debugger) {
-    show("On the extensions page, click Reload. The version must say 0.3.0.");
+    show("On the extensions page, click Reload. The version must say 0.4.0.");
     return;
   }
-  const tab = await openTab();
+  const tab = await activeTab();
   if (!tab?.id) {
     show("Open the form page first. This cannot fill edge:// or chrome:// pages.");
     return;
   }
+  const record = selected;
   const target = { tabId: tab.id };
+  fill.disabled = true;
+  show("Reading the page.");
+  let attached = false;
   try {
-    await chrome.debugger.attach(target, "1.3");
-    const planResponse = await fetch(await apiBase() + "/form-instances/" + selected.id + "/fill-plan", {
-      headers: await authHeaders(false)
-    });
+    const planResponse = await call(`/form-instances/${record.id}/fill-plan`);
     if (planResponse.status === 423) {
-      // The admin is reinterpreting this form after a reported change. Filling waits for the new model.
       const frozen = await planResponse.json().catch(() => ({}));
       show(frozen.message || "This form is being updated. Filling is paused until the new model is published.");
       return;
     }
-    const plan = planResponse.ok ? await planResponse.json() : { steps: [] };
-    const warning = plan.frozen && plan.warning ? plan.warning + "\n\n" : "";
-    const labels = (plan.steps || []).map((step) => step.pageText).filter(Boolean);
-    const structure = await chrome.debugger.sendCommand(target, "Runtime.evaluate", {
-      expression: `(${pageHas})(${JSON.stringify(labels)})`,
-      returnByValue: true
-    });
-    const missing = structure.result?.value || [];
-    if (!plan.frozen && labels.length > 0 && missing.length > labels.length / 2) {
-      const summary = "The open page does not match the published model. Missing: " + missing.join(", ");
-      show(summary);
-      if (plan.formId) {
-        await fetch(await apiBase() + "/form-changes", {
-          method: "POST",
-          headers: await authHeaders(true),
-          body: JSON.stringify({ organizationId: selected.organizationId, formId: plan.formId, text: summary })
-        });
-      }
+    if (planResponse.status === 404 || planResponse.status === 409) {
+      show(await errorText(planResponse));
+      await load();
       return;
     }
-    const expression = `(${executePlan})(${JSON.stringify(plan.steps || [])})`;
-    const result = await chrome.debugger.sendCommand(target, "Runtime.evaluate", {
-      expression,
-      returnByValue: true
-    });
-    const lines = (result.result?.value || []).map((item) => `${item.name}: ${item.status}`);
-    for (const item of result.result?.value || []) {
-      if (item.status !== "not found") continue;
-      const property = (selected.properties || []).find((entry) => entry.name === item.name);
-      if (!property?.pageLabel) continue;
-      const shot = await chrome.debugger.sendCommand(target, "Page.captureScreenshot", { format: "jpeg" });
-      const point = await fetch(await apiBase() + "/computer-use", {
-        method: "POST",
-        headers: await authHeaders(true),
-        body: JSON.stringify({ screenshot: shot.data, pageLabel: property.pageLabel })
-      }).then((response) => response.json());
-      if (!point.connected) continue;
-      await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button: "left", clickCount: 1 });
-      await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button: "left", clickCount: 1 });
-      item.status = "clicked from the screen";
+    if (!planResponse.ok) {
+      show(await errorText(planResponse));
+      return;
     }
-    const summary = (result.result?.value || []).map((item) => `${item.name}: ${item.status}`).join("\n") || "Nothing to enter.";
-    show(warning + summary);
-    await fetch(await apiBase() + "/filled-forms", {
-      method: "POST",
-      headers: await authHeaders(true),
-      body: JSON.stringify({
-        organizationId: selected.organizationId,
-        summary,
-        formAddress: plan.address || selected.formAddress || "",
-        recordLabel: selected.label || selected.typeName || "",
-        instanceId: selected.id
-      })
-    });
-    // While the form is already being reinterpreted, another report would only repeat the open one.
-    if (!plan.frozen && (result.result?.value || []).some((item) => item.status === "not found") && plan.formId) {
-      await fetch(await apiBase() + "/form-changes", {
+    const plan = await planResponse.json();
+    const steps = plan.steps || [];
+    if (steps.length === 0) {
+      show("This record has no values to enter.");
+      return;
+    }
+    const lines = [];
+    if (plan.frozen && plan.warning) lines.push(plan.warning, "");
+    if (plan.address && formKey(plan.address) !== formKey(tab.url))
+      lines.push(`The open page is not ${plan.address}. Filling it anyway.`, "");
+
+    try {
+      await chrome.debugger.attach(target, "1.3");
+      attached = true;
+    } catch (error) {
+      show(`The extension could not attach to this tab (${error.message}). Close the developer tools on it and try again.`);
+      return;
+    }
+
+    const labels = [...new Set(steps.filter((step) => !step.shownConditionally && step.pageText).map((step) => step.pageText))];
+    const missing = labels.length ? await evaluate(target, pageHas, labels) : [];
+    const current = currentStep(steps, missing);
+    if (labels.length > 0 && current.share < 0.5) {
+      const summary = "The open page does not match the published model. Missing: " + missing.slice(0, 20).join(", ");
+      if (!plan.frozen) await reportChange(record.organizationId, plan.formId, summary);
+      show(summary + (plan.frozen ? "" : "\n\nThe admin was told that the form changed."));
+      return;
+    }
+
+    const now = steps.filter((step) => (step.step || 1) === current.number);
+    const later = steps.filter((step) => (step.step || 1) !== current.number);
+    const outcome = (await evaluate(target, executePlan, now)) || [];
+    for (const item of outcome) {
+      if (item.status !== "not found") continue;
+      const step = now.find((entry) => entry.property === item.name);
+      const done = step ? await fillFromScreen(target, step).catch(() => null) : null;
+      if (done) item.status = done;
+    }
+    for (const item of outcome) lines.push(`${item.name}: ${item.status}`);
+    const otherSteps = [...new Set(later.map((step) => step.step || 1))].sort((a, b) => a - b);
+    if (otherSteps.length > 0)
+      lines.push("", `${later.length} value(s) belong to step ${otherSteps.join(", ")} of the form. Move to that step and press Fill again.`);
+    show(lines.join("\n"));
+
+    const entered = outcome.filter((item) => !["not found", "hidden", "not accepted by the page"].includes(item.status));
+    if (entered.length > 0) {
+      await call("/filled-forms", {
         method: "POST",
-        headers: await authHeaders(true),
-        body: JSON.stringify({
-          organizationId: selected.organizationId,
-          formId: plan.formId,
-          text: `The open page does not match the published model. ${summary}`
-        })
-      });
+        body: {
+          organizationId: record.organizationId,
+          summary: `Step ${current.number}: ` + outcome.map((item) => `${item.name}: ${item.status}`).join("; "),
+          formAddress: plan.address || record.formAddress || "",
+          recordLabel: record.label || record.typeName || "",
+          instanceId: record.id
+        }
+      }).catch(() => null);
+    }
+    // While the form is already being reinterpreted, another report would only repeat the open one.
+    const lost = outcome.filter((item) => item.status === "not found");
+    if (!plan.frozen && lost.length > 0) {
+      const reported = await reportChange(record.organizationId, plan.formId,
+        `The open page does not match the published model. Not found on step ${current.number}: ${lost.map((item) => item.name).join(", ")}`);
+      if (reported) show(status.textContent + "\n\nThe admin was told that some fields could not be found.");
     }
   } catch (error) {
     show(error.message || "Could not enter the record.");
   } finally {
-    try { await chrome.debugger.detach(target); } catch { /* already detached */ }
+    if (attached) {
+      try { await chrome.debugger.detach(target); } catch { /* already detached */ }
+    }
+    fill.disabled = !selected;
   }
 });
 
+// Runs in the page. Returns the labels the page does not show.
 function pageHas(labels) {
   const text = (value) => (value || "").replace(/\s+/g, " ").trim().toLowerCase();
-  const page = text(document.body.innerText);
+  const shown = (element) => (element ? element.innerText ?? element.textContent ?? "" : "");
+  const pieces = [shown(document.body)];
+  for (const frame of document.querySelectorAll("iframe")) {
+    try { if (frame.contentDocument?.body) pieces.push(shown(frame.contentDocument.body)); } catch { /* another origin */ }
+  }
+  const page = text(pieces.join(" "));
   return labels.filter((label) => label && !page.includes(text(label)));
 }
 
+// Runs in the page. Enters each value, then reads it back.
 function executePlan(steps) {
   const text = (value) => (value || "").replace(/\s+/g, " ").trim();
+  const shown = (element) => element.innerText ?? element.textContent ?? "";
   const same = (left, right) => text(left).toLowerCase() === text(right).toLowerCase();
   const seen = (element) => element.getClientRects().length > 0;
+  const truthy = (value) => /^(true|yes|on|1|tak|checked)$/i.test(text(String(value)));
+  const controls = "input:not([type=hidden]), textarea, select";
+  const isControl = (element) => !!element?.matches?.(controls);
+  // The control a label belongs to: its for= target, a control inside it, the next sibling, or the only
+  // control of a small surrounding box. Never the first control of the whole form.
+  const near = (root, label) => {
+    if (!label) return null;
+    if (label.control) return label.control;
+    if (label.htmlFor) {
+      const target = root.getElementById(label.htmlFor);
+      if (target) return target;
+    }
+    const inside = label.querySelector?.(controls);
+    if (inside) return inside;
+    let sibling = label.nextElementSibling;
+    for (let index = 0; sibling && index < 3; index++, sibling = sibling.nextElementSibling) {
+      if (isControl(sibling)) return sibling;
+      const nested = sibling.querySelector?.(controls);
+      if (nested) return nested;
+      if (sibling.matches?.("label, legend")) break;
+    }
+    let box = label.parentElement;
+    for (let depth = 0; box && depth < 4; depth++, box = box.parentElement) {
+      const found = box.querySelectorAll(controls);
+      if (found.length === 1) return found[0];
+      if (found.length > 1) break;
+    }
+    return null;
+  };
+  const labelFor = (root, wanted) => {
+    const matches = (selector) => [...root.querySelectorAll(selector)].filter((element) => seen(element) && same(shown(element), wanted));
+    return matches("label, legend")[0]
+      || matches("span, p, div, dt, th, td").sort((left, right) => shown(left).length - shown(right).length)[0]
+      || null;
+  };
+  // Playwright counts the main frame as 0; window.frames starts at the first child frame.
+  const rootFor = (index) => {
+    if (!index) return document;
+    try {
+      const frame = window.frames[index - 1];
+      return frame && frame.document ? frame.document : document;
+    } catch {
+      return document;
+    }
+  };
+  const isoDate = (value) => {
+    const match = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/.exec(text(value));
+    return match ? `${match[3]}-${match[2].padStart(2, "0")}-${match[1].padStart(2, "0")}` : text(value);
+  };
   const outcome = [];
   for (const step of steps) {
-    const frame = window.frames[step.frame] || window;
-    const root = frame.document || document;
+    const root = rootFor(step.frame);
+    const view = root.defaultView || window;
     let control = null;
     if (step.selector) {
       try { control = root.querySelector(step.selector); } catch { control = null; }
     }
-    if (!control && step.pageText) {
-      const label = [...root.querySelectorAll("label, legend, span, p, div")].find((element) => seen(element) && same(element.innerText, step.pageText));
-      const box = label?.closest("fieldset, section, form, li, div") || label?.parentElement;
-      control = box?.querySelector("input:not([type=hidden]), textarea, select") || null;
-    }
+    if (!control && step.pageText) control = near(root, labelFor(root, step.pageText));
     if (step.incompleteList) {
-      const match = [...root.querySelectorAll("option, [role=option], li")].find((element) => seen(element) && (same(element.innerText, step.value) || text(element.innerText).toLowerCase().includes(text(step.value).toLowerCase())));
+      const match = [...root.querySelectorAll("option, [role=option], li")].find((element) => seen(element) && (same(shown(element), step.value) || text(shown(element)).toLowerCase().includes(text(step.value).toLowerCase())));
       if (match) {
-        match.click();
+        if (match.tagName === "OPTION" && match.parentElement?.closest("select")) {
+          const select = match.parentElement.closest("select");
+          select.value = match.value;
+          select.dispatchEvent(new view.Event("input", { bubbles: true }));
+          select.dispatchEvent(new view.Event("change", { bubbles: true }));
+        } else {
+          match.click();
+        }
         outcome.push({ name: step.property, status: "matched on the page" });
         continue;
       }
@@ -214,16 +398,38 @@ function executePlan(steps) {
       outcome.push({ name: step.property, status: step.shownConditionally ? "hidden" : "not found" });
       continue;
     }
-    if (control instanceof (frame.HTMLSelectElement || HTMLSelectElement)) {
-      const options = [...control.options];
-      const match = options.find((item) => same(item.text, step.value) || same(item.value, step.value));
+    if (control.tagName === "SELECT") {
+      const match = [...control.options].find((item) => same(item.text, step.value) || same(item.value, step.value));
       if (!match) {
         outcome.push({ name: step.property, status: "not found" });
         continue;
       }
       control.value = match.value;
-    } else if (step.optionTexts && step.optionTexts.some((item) => same(item, step.value))) {
-      const choice = [...root.querySelectorAll("label, [role=radio], [role=option], li, button")].find((element) => seen(element) && same(element.innerText, step.value));
+      control.dispatchEvent(new view.Event("input", { bubbles: true }));
+      control.dispatchEvent(new view.Event("change", { bubbles: true }));
+      outcome.push({ name: step.property, status: control.value === match.value ? "chosen" : "not accepted by the page" });
+      continue;
+    }
+    const type = (control.getAttribute("type") || "").toLowerCase();
+    if (type === "checkbox") {
+      if (control.checked !== truthy(step.value)) control.click();
+      outcome.push({ name: step.property, status: control.checked === truthy(step.value) ? "set" : "not accepted by the page" });
+      continue;
+    }
+    if (type === "radio") {
+      // The selector names one radio of the group; the value picks the radio, by its value or its label.
+      const group = control.name
+        ? [...root.querySelectorAll("input[type=radio]")].filter((input) => input.name === control.name)
+        : [control];
+      const radio = group.find((input) => same(input.value, step.value) || [...(input.labels || [])].some((label) => same(shown(label), step.value)));
+      if (radio) {
+        if (!radio.checked) radio.click();
+        outcome.push({ name: step.property, status: radio.checked ? "chosen" : "not accepted by the page" });
+        continue;
+      }
+    }
+    if (type === "radio" || (step.optionTexts && step.optionTexts.some((item) => same(item, step.value)))) {
+      const choice = [...root.querySelectorAll("label, [role=radio], [role=option], li, button")].find((element) => seen(element) && same(shown(element), step.value));
       if (!choice) {
         outcome.push({ name: step.property, status: "not found" });
         continue;
@@ -231,73 +437,43 @@ function executePlan(steps) {
       choice.click();
       outcome.push({ name: step.property, status: "clicked" });
       continue;
-    } else {
-      const prototype = control instanceof (frame.HTMLTextAreaElement || HTMLTextAreaElement) ? (frame.HTMLTextAreaElement || HTMLTextAreaElement).prototype : (frame.HTMLInputElement || HTMLInputElement).prototype;
-      Object.getOwnPropertyDescriptor(prototype, "value").set.call(control, String(step.value));
     }
-    control.dispatchEvent(new Event("input", { bubbles: true }));
-    control.dispatchEvent(new Event("change", { bubbles: true }));
-    outcome.push({ name: step.property, status: "entered" });
+    const value = type === "date" ? isoDate(step.value) : String(step.value ?? "");
+    const prototype = control.tagName === "TEXTAREA" ? view.HTMLTextAreaElement.prototype : view.HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(prototype, "value")?.set;
+    control.focus?.();
+    if (setter) setter.call(control, value);
+    else control.value = value;
+    control.dispatchEvent(new view.Event("input", { bubbles: true }));
+    control.dispatchEvent(new view.Event("change", { bubbles: true }));
+    control.blur?.();
+    outcome.push({ name: step.property, status: control.value === value ? "entered" : "not accepted by the page" });
   }
   return outcome;
 }
 
-function enterValues(properties, values) {
-  const text = (value) => (value || "").replace(/\s+/g, " ").trim();
-  const same = (left, right) => text(left).toLowerCase() === text(right).toLowerCase();
-  const seen = (element) => element.getClientRects().length > 0;
-  const exact = (wanted) => {
-    const found = [...document.querySelectorAll("label, legend, button, [role='radio'], [role='option'], li, span, div, p")];
-    return found.filter((element) => seen(element) && same(element.innerText, wanted))
-      .sort((left, right) => left.innerText.length - right.innerText.length)[0] || null;
-  };
-  const controlNear = (label) => {
-    const root = label?.closest("fieldset, section, form, li") || label?.parentElement;
-    return root?.querySelector("input:not([type=hidden]):not([type=radio]):not([type=checkbox]), textarea, select") || null;
-  };
-  const outcome = [];
-  for (const property of properties) {
-    const value = values[property.name];
-    if (value == null || value === "") {
-      outcome.push({ name: property.name, status: "empty" });
-      continue;
-    }
-    const option = property.incomplete
-      ? [...document.querySelectorAll("option, [role='option'], li")].filter((element) => seen(element) && (same(element.innerText, value) || text(element.innerText).includes(text(value)) || text(value).includes(text(element.innerText)))).sort((left, right) => text(left.innerText).length - text(right.innerText).length)[0]
-      : (property.options || []).find((item) => same(item, value));
-    const choice = property.incomplete ? option : option ? exact(option) : null;
-    if (choice) {
-      choice.click();
-      outcome.push({ name: property.name, status: property.incomplete ? "matched on the page" : "clicked" });
-      continue;
-    }
-    const label = exact(property.pageLabel || "");
-    const control = controlNear(label);
-    if (!control) {
-      outcome.push({ name: property.name, status: "not found" });
-      continue;
-    }
-    if (control instanceof HTMLSelectElement) {
-      const match = [...control.options].find((item) => same(item.text, value) || same(item.value, value));
-      if (!match) {
-        outcome.push({ name: property.name, status: "not found" });
-        continue;
-      }
-      control.value = match.value;
-    } else {
-      const prototype = control instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      Object.getOwnPropertyDescriptor(prototype, "value").set.call(control, String(value));
-    }
-    control.dispatchEvent(new Event("input", { bubbles: true }));
-    control.dispatchEvent(new Event("change", { bubbles: true }));
-    outcome.push({ name: property.name, status: "entered" });
+document.getElementById("reload").addEventListener("click", () => load());
+
+document.getElementById("chat").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const message = document.getElementById("message");
+  const reply = document.getElementById("reply");
+  const text = message.value.trim();
+  if (!text) return;
+  reply.textContent = "Asking.";
+  try {
+    const response = await call("/chat", { method: "POST", body: { message: text } });
+    reply.textContent = response.ok ? (await response.json()).reply : await errorText(response);
+    if (response.ok) message.value = "";
+  } catch (error) {
+    reply.textContent = error.message;
   }
-  return outcome;
-}
+});
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && (changes.token || changes.devUser)) load();
+  if ((area === "local" && (changes.token || changes.devUser)) || (area === "sync" && changes.apiBase)) load();
 });
+chrome.tabs.onActivated.addListener(() => { if (!selected) load(); });
 load();
 
 // Records are rebuilt in the background after an upload or a new publication. Reload the list when the
@@ -305,7 +481,7 @@ load();
 let latestChange = null;
 async function watchChanges() {
   try {
-    const response = await fetch(await apiBase() + "/records-changes?after=" + (latestChange ?? 0), { headers: await authHeaders(false) });
+    const response = await call(`/records-changes?after=${latestChange ?? 0}`);
     if (!response.ok) return;
     const body = await response.json();
     if (latestChange !== null && body.latest > latestChange && !selected) {

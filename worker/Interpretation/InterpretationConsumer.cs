@@ -78,12 +78,14 @@ sealed class InterpretationRunner(IServiceProvider services, Interpreter interpr
             .Where(r => r.Status == RunStatus.Running || r.Status == RunStatus.WaitingForSignIn ||
                         r.Status == RunStatus.BuildingModel || r.Status == RunStatus.Checking)
             .ToListAsync(cancellationToken);
+        var interruptedForms = interrupted.Select(r => r.FormId).Distinct().ToArray();
+        var holders = await db.Forms.Where(f => interruptedForms.Contains(f.Id)).ToDictionaryAsync(f => f.Id, f => f.FillFrozenByProcessId, cancellationToken);
         foreach (var run in interrupted)
         {
             run.Status = RunStatus.Failed;
             run.StatusText = "The worker stopped during the run.";
             run.FinishedAt = DateTimeOffset.UtcNow;
-            await bus.Publish(new InterpretationFinished(run.Id, run.FormId, false, null, run.StatusText), cancellationToken);
+            await bus.Publish(new InterpretationFinished(run.Id, run.FormId, false, null, run.StatusText, holders.GetValueOrDefault(run.FormId)), cancellationToken);
         }
         var queued = await db.InterpretationRuns.Where(r => r.Status == RunStatus.Queued).Select(r => r.Id).ToListAsync(cancellationToken);
         foreach (var id in queued)

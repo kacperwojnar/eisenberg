@@ -82,8 +82,8 @@ public static class LocalRecords
                     var match = Regex.Match(line.Trim(), $"^{Regex.Escape(label)}\\s*[:\\-]\\s*(.+)$", RegexOptions.IgnoreCase);
                     if (!match.Success) continue;
                     var value = match.Groups[1].Value.Trim();
-                    if (property.Kind == "number" && !double.TryParse(value, out _)) continue;
-                    if (property.Kind == "date" && !DateOnly.TryParse(value, out _)) continue;
+                    if (property.Kind == "number" && !FormRuntime.IsNumber(value)) continue;
+                    if (property.Kind == "date" && !FormRuntime.IsDate(value)) continue;
                     if (value.Length == 0) continue;
                     return (value, new LocalSource(document.FileName, 1, "local text"));
                 }
