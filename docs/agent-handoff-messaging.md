@@ -64,9 +64,10 @@ Monorepo. One solution: `eisenberg.slnx`.
 
 | Queue | Meaning |
 |---|---|
-| `file-uploaded` | Read the file, rebuild records. A failed Content Understanding read is scheduled again (1 h, 3 attempts). |
+| `file-uploaded` | Read and index the file, then publish one rebuild request per published form of the organization. A failed Content Understanding read is scheduled again (1 h, 3 attempts). |
+| `file-deleted` | Remove the file's fragments from Qdrant, then publish the rebuild requests. |
 | `form-interpretation-requested` | Claim the run, then run it in the background (`InterpretationRunner`). Long runs never hold a delivery. |
-| `organization-records-rebuild-requested` | Rebuild one org's records for one published model. Idempotent by request id; delayed redelivery 1/2/4/8 min. |
+| `organization-records-rebuild-requested` | Rebuild one org's records for one published model. The only writer of generated records, one message at a time. Idempotent by request id; delayed redelivery 1/2/4/8 min. |
 | `form-reinterpretation` | The saga (4.2). |
 | `propose-migration`, `apply-reinterpretation`, `unfreeze-form-fill` | Saga steps that change data. |
 | `records-change-feed`, `records-audit` | Fan-out listeners of `OrganizationRecordsRebuilt`. |
@@ -256,7 +257,7 @@ Introduce a bus with:
 
 ## 5. Build order (done)
 
-Steps 1 to 3 are built in the order the earlier version of this note recommended: outbox, saga, MassTransit. MassTransit came in before the saga, so all three share one stack. Possible next steps: an admin view of the audit log and rebuild history (`/admin/rebuilds` exists in the API), cleanup of unused records under old model versions, and a push channel to the extension instead of polling.
+Steps 1 to 3 are built in the order the earlier version of this note recommended: outbox, saga, MassTransit. MassTransit came in before the saga, so all three share one stack. The admin view of the audit log and rebuild history is built (`/admin/activity`, decision 27 onward). Records under old model versions are kept but hidden from users and refused for edits and fills (decision 29); deleting them is still open. The extension and the records page still poll the change feed; a push channel is still open.
 
 ## 6. What not to do in a drive-by change
 

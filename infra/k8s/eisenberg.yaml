@@ -1,8 +1,12 @@
 # Three workloads. Create the secret from the environment before applying:
 #   kubectl create secret generic eisenberg --from-env-file=.env
-# The secret must contain DATABASE_URL, RABBITMQ_URL, and the service keys that are set.
+# The secret must contain DATABASE_URL, RABBITMQ_URL, PUBLIC_API_URL, WEB_ORIGIN, ENTRA_TENANT_ID,
+# ENTRA_API_CLIENT_ID, ADMIN_EMAILS, BLOB_CONNECTION_STRING, and the service keys that are set.
+# Do not set DEVELOPMENT_AUTH.
 # The RabbitMQ broker must have the rabbitmq_delayed_message_exchange plugin enabled (see infra/rabbitmq/Dockerfile).
-# It must contain PUBLIC_API_URL and WEB_ORIGIN. Do not set DEVELOPMENT_AUTH.
+# Pods do not share a disk, so file bytes and run screenshots need Blob Storage (BLOB_CONNECTION_STRING).
+# The worker runs as one replica: record rebuilds run one at a time on it. The API and the website scale out.
+# Expose the website and the API with the ingress of your cluster; the API address is PUBLIC_API_URL.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -30,6 +34,23 @@ spec:
           envFrom:
             - secretRef:
                 name: eisenberg
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 5000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 5000
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            failureThreshold: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
 ---
 apiVersion: v1
 kind: Service
@@ -48,6 +69,8 @@ metadata:
   name: worker
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: worker
@@ -56,15 +79,30 @@ spec:
       labels:
         app: worker
     spec:
+      # A run can take an hour; give the worker time to stop cleanly. An interrupted run is marked failed on the next start.
+      terminationGracePeriodSeconds: 60
       containers:
         - name: worker
           image: eisenberg-worker:latest
+          ports:
+            - containerPort: 5001
           env:
             - name: ASPNETCORE_URLS
               value: http://+:5001
           envFrom:
             - secretRef:
                 name: eisenberg
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 5001
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            failureThreshold: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -93,6 +131,17 @@ spec:
                 secretKeyRef:
                   name: eisenberg
                   key: PUBLIC_API_URL
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 3000
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 3000
+            initialDelaySeconds: 20
+            periodSeconds: 30
 ---
 apiVersion: v1
 kind: Service

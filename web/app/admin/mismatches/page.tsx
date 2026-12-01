@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { FormEvent, Fragment, useEffect, useState } from "react";
-import { api } from "../../../lib/api";
+import { api, attempt } from "../../../lib/api";
 
 type Organization = { id: string; name: string; settingsText: string };
 type Mismatch = { id: string; organizationId: string; organizationName: string; userEmail: string; createdAt: string; text: string; handled: boolean };
@@ -47,19 +47,22 @@ export default function MismatchesPage() {
 
   async function save(event: FormEvent) {
     event.preventDefault();
-    await api(`/organizations/${organizationId}/settings`, {
+    setError("");
+    setNotice("");
+    const ok = await attempt(() => api(`/organizations/${organizationId}/settings`, {
       method: "PUT",
       body: JSON.stringify({ text })
-    });
-    setNotice("Settings replaced.");
-    await load();
+    }), setError);
+    if (!ok) return;
+    setNotice("Settings replaced. The open reports of this organization are marked handled.");
+    await load().catch((e: Error) => setError(e.message));
   }
 
-  async function startRun(id: string) {
+  async function startRun(id: string, freezeMode: "block" | "warn") {
     setError("");
     try {
-      await api(`/admin/form-changes/${id}/run`, { method: "POST", body: JSON.stringify({}) });
-      setNotice("A new run is queued.");
+      await api(`/admin/form-changes/${id}/run`, { method: "POST", body: JSON.stringify({ freezeMode }) });
+      setNotice("Filling is paused and a new run is queued. Follow it on the form page.");
       await load();
     } catch (e) {
       setError((e as Error).message);
@@ -108,7 +111,7 @@ export default function MismatchesPage() {
       </section>
       <section>
         <h2>Form changes</h2>
-        <p className="note">The extension reported that the open page no longer matches the published model. Starting a run interprets that form again.</p>
+        <p className="note">The extension reported that the open page no longer matches the published model. Reinterpreting pauses filling, interprets the form again, and asks you to review the draft and the record migration before anything is published. A report stays open until that process publishes.</p>
         <table>
           <thead><tr><th>When</th><th>Form</th><th>Organization</th><th>User</th><th>What differed</th><th></th></tr></thead>
           <tbody>
@@ -119,7 +122,7 @@ export default function MismatchesPage() {
                 <td>{item.organizationName}</td>
                 <td>{item.userEmail}</td>
                 <td>{item.text}</td>
-                <td>{item.handled ? "Run started" : <button type="button" onClick={() => startRun(item.id)}>Start a new run</button>}</td>
+                <td>{item.handled ? "Handled: the new model is published" : <div className="row"><button type="button" onClick={() => startRun(item.id, "block")}>Reinterpret and pause filling</button><button type="button" onClick={() => startRun(item.id, "warn")}>Reinterpret, only warn users</button></div>}</td>
               </tr>
             ))}
             {changes.length === 0 && <tr><td colSpan={6}>No form-change reports.</td></tr>}

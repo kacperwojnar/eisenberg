@@ -1,6 +1,9 @@
 using System.Text.RegularExpressions;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Storage;
+using Npgsql;
 
 namespace Eisenberg.Data;
 
@@ -93,12 +96,51 @@ public sealed class EisenbergDb(DbContextOptions<EisenbergDb> options) : DbConte
 
 public static class Schema
 {
+    // Any constant works; it only has to be the same in api and worker.
+    private const long LockKey = 0x45495345_4E424552;
+
+    /// <summary>
+    /// Creates the database when it is missing, then creates every missing table, index and column.
+    /// api and worker both call this on start, often at the same moment, so the work runs under a
+    /// Postgres advisory lock and every statement is idempotent.
+    /// </summary>
     public static async Task EnsureAsync(EisenbergDb db, CancellationToken cancellationToken = default)
     {
-        if (await db.Database.EnsureCreatedAsync(cancellationToken))
-            return;
+        var creator = db.GetService<IRelationalDatabaseCreator>();
+        if (!await creator.ExistsAsync(cancellationToken))
+        {
+            try
+            {
+                await creator.CreateAsync(cancellationToken);
+            }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.DuplicateDatabase)
+            {
+                // The other service created it first.
+            }
+        }
 
-        // EnsureCreated does nothing when the database exists, so tables added later are created here.
+        await db.Database.OpenConnectionAsync(cancellationToken);
+        try
+        {
+            await db.Database.ExecuteSqlRawAsync($"SELECT pg_advisory_lock({LockKey})", cancellationToken);
+            try
+            {
+                await db.Database.ExecuteSqlRawAsync(Script(db), cancellationToken);
+            }
+            finally
+            {
+                await db.Database.ExecuteSqlRawAsync($"SELECT pg_advisory_unlock({LockKey})", CancellationToken.None);
+            }
+        }
+        finally
+        {
+            await db.Database.CloseConnectionAsync();
+        }
+    }
+
+    private static string Script(EisenbergDb db)
+    {
+        // The create script with every statement made idempotent, plus the columns added after a table existed.
         var script = db.Database.GenerateCreateScript();
         script = Regex.Replace(script, @"\bCREATE TABLE\b", "CREATE TABLE IF NOT EXISTS");
         script = Regex.Replace(script, @"\bCREATE (UNIQUE )?INDEX\b", "CREATE ${1}INDEX IF NOT EXISTS");
@@ -115,8 +157,7 @@ public static class Schema
             ALTER TABLE "InterpretationRuns" ADD COLUMN IF NOT EXISTS "WaitingForSignInSince" timestamp with time zone NULL;
             """;
         // ExecuteSqlRaw treats braces as format placeholders, and jsonb defaults such as '{}' contain them.
-        script = script.Replace("{", "{{").Replace("}", "}}");
-        await db.Database.ExecuteSqlRawAsync(script, cancellationToken);
+        return script.Replace("{", "{{").Replace("}", "}}");
     }
 }
 

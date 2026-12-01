@@ -1,7 +1,8 @@
 "use client";
 
+import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, apiBlobUrl } from "../../../../lib/api";
 import ProcessPanel from "./process";
 
@@ -124,6 +125,11 @@ export default function FormPage() {
     }).catch((e: Error) => setError(e.message));
   }, [run?.modelId]);
 
+  // Screenshot object URLs live until the page closes.
+  const shotsRef = useRef(shots);
+  useEffect(() => { shotsRef.current = shots; }, [shots]);
+  useEffect(() => () => { for (const url of Object.values(shotsRef.current)) URL.revokeObjectURL(url); }, []);
+
   useEffect(() => {
     if (!run) return;
     for (const artifact of run.artifacts.filter((item) => item.kind === "screenshot").slice(0, 60)) {
@@ -214,6 +220,11 @@ export default function FormPage() {
   return (
     <main className="wide">
       <h1>{form.address}</h1>
+      <p className="row">
+        <a href={form.address} target="_blank" rel="noreferrer">Open the form</a>
+        <Link href={`/admin/activity?form=${form.id}`}>Record rebuilds for this form</Link>
+        {form.publishedModelId && <span className="note">Published to {organizations.filter((organization) => form.organizationIds.includes(organization.id)).map((organization) => organization.name).join(", ") || "no organization"}.</span>}
+      </p>
       {error && <p className="failed">{error}</p>}
       {notice && <p className="note">{notice}</p>}
 
@@ -387,7 +398,7 @@ export default function FormPage() {
           <div className="row">
             {editable && <button type="button" onClick={saveModel}>Save model</button>}
             {!form.fillFrozen && organizations.map((organization) => (
-              <label key={organization.id}>
+              <label key={organization.id} className="row">
                 <input
                   type="checkbox"
                   checked={publishTo.includes(organization.id)}

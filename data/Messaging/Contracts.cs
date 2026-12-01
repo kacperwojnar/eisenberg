@@ -5,8 +5,11 @@ namespace Eisenberg.Contracts;
 
 // ---- Documents ----
 
-/// <summary>A file was stored, or a delete needs the organization's records rebuilt. Attempt counts read retries.</summary>
+/// <summary>A file was stored, or its reading switch changed. The worker reads it and rebuilds records. Attempt counts read retries.</summary>
 public sealed record FileUploaded(Guid FileId, int Attempt = 1);
+
+/// <summary>A user deleted a file. The worker removes its fragments from the index and rebuilds the organization's records.</summary>
+public sealed record FileDeleted(Guid FileId, Guid OrganizationId);
 
 // ---- Interpretation ----
 
@@ -18,8 +21,11 @@ public sealed record InterpretationWaitingForSignIn(Guid RunId, Guid FormId, Dat
 /// <summary>Scheduled when a run starts waiting for sign-in. Ignored when the run has moved on.</summary>
 public sealed record SignInDeadlinePassed(Guid RunId, DateTimeOffset WaitingSince);
 
-/// <summary>A run ended, whatever the outcome. DraftModelId is set when a draft model was saved.</summary>
-public sealed record InterpretationFinished(Guid RunId, Guid FormId, bool Succeeded, Guid? DraftModelId, string StatusText);
+/// <summary>
+/// A run ended, whatever the outcome. DraftModelId is set when a draft model was saved. ProcessId names the
+/// reinterpretation process that held the form when the run ended, or is null for a plain run.
+/// </summary>
+public sealed record InterpretationFinished(Guid RunId, Guid FormId, bool Succeeded, Guid? DraftModelId, string StatusText, Guid? ProcessId = null);
 
 // ---- Records ----
 

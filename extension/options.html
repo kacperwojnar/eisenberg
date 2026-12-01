@@ -3,12 +3,29 @@
   <head>
     <meta charset="utf-8" />
     <title>eisenberg options</title>
+    <style>
+      body { font-family: Georgia, serif; color: #1c1c1c; max-width: 36rem; margin: 1.5rem; }
+      label { display: flex; flex-direction: column; gap: 0.2rem; margin: 0.8rem 0; }
+      input { font: inherit; padding: 0.3rem; }
+      .note { color: #555; font-size: 0.9rem; }
+    </style>
   </head>
   <body>
-    <p>The extension uses the account from the website. Opening the deployed site sets this API address from the server. Open the site and sign in, or use the development switch.</p>
+    <h1>eisenberg</h1>
+    <p>The extension uses the account you are signed in with on the eisenberg website. Open the website after you change these.</p>
     <form id="options">
-      <label>API base URL <input id="apiBase" value="http://localhost:5000" /></label>
+      <label>
+        Website address
+        <input id="webOrigin" placeholder="https://eisenberg.example.com" />
+        <span class="note">Only this site may hand its account to the extension. Separate several addresses with a space.</span>
+      </label>
+      <label>
+        API address
+        <input id="apiBase" placeholder="http://localhost:5000" />
+        <span class="note">Opening the website sets this from the server. Change it only when the website does not.</span>
+      </label>
       <button type="submit">Save</button>
+      <span id="saved" class="note"></span>
     </form>
     <script src="options.js"></script>
   </body>

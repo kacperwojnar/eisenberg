@@ -43,11 +43,13 @@ static class FormEndpoints
                 return Results.Problem("RABBITMQ_URL is required.", statusCode: StatusCodes.Status503ServiceUnavailable);
             if (!Uri.TryCreate(body.Address?.Trim(), UriKind.Absolute, out var address) || address.Scheme is not ("http" or "https"))
                 return Results.BadRequest("The address must be an http or https URL.");
+            var description = body.Description?.Trim() ?? "";
+            if (description.Length > 20000) return Results.BadRequest("The description is longer than 20000 characters.");
             var form = new FormDefinition
             {
                 Id = Guid.NewGuid(),
                 Address = address.ToString(),
-                Description = body.Description?.Trim() ?? "",
+                Description = description,
                 CreatedAt = DateTimeOffset.UtcNow
             };
             db.Forms.Add(form);
@@ -88,7 +90,9 @@ static class FormEndpoints
             if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var form = await db.Forms.SingleOrDefaultAsync(f => f.Id == id);
             if (form is null) return Results.NotFound();
-            form.Description = body.Description?.Trim() ?? "";
+            var description = body.Description?.Trim() ?? "";
+            if (description.Length > 20000) return Results.BadRequest("The description is longer than 20000 characters.");
+            form.Description = description;
             await db.SaveChangesAsync();
             return Results.NoContent();
         });
@@ -173,13 +177,13 @@ static class FormEndpoints
             return Results.NoContent();
         });
 
-        app.MapGet("/admin/artifacts/{id:guid}", async (Guid id, HttpContext http, EisenbergDb db, FileStore store) =>
+        app.MapGet("/admin/artifacts/{id:guid}", async (Guid id, HttpContext http, EisenbergDb db, FileStore store, CancellationToken cancellationToken) =>
         {
             if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-            var artifact = await db.RunArtifacts.SingleOrDefaultAsync(a => a.Id == id);
-            if (artifact is null || !store.IsUnderRoot(artifact.StorageLocation) || !File.Exists(artifact.StorageLocation))
-                return Results.NotFound();
-            return Results.File(artifact.StorageLocation, artifact.ContentType);
+            var artifact = await db.RunArtifacts.AsNoTracking().SingleOrDefaultAsync(a => a.Id == id, cancellationToken);
+            if (artifact is null) return Results.NotFound();
+            var stream = await store.OpenAsync(artifact.StorageLocation, cancellationToken);
+            return stream is null ? Results.NotFound() : Results.Stream(stream, artifact.ContentType);
         });
 
         app.MapGet("/admin/models/{id:guid}", async (Guid id, HttpContext http, EisenbergDb db) =>
@@ -218,6 +222,8 @@ static class FormEndpoints
             if (body.Model.ValueKind != JsonValueKind.Object ||
                 !body.Model.TryGetProperty("types", out var types) || types.ValueKind != JsonValueKind.Array)
                 return Results.BadRequest("The model must be an object with a types array.");
+            if (ModelProblems(types) is { } problem)
+                return Results.BadRequest(problem);
             model.ModelJson = body.Model.GetRawText();
             await db.SaveChangesAsync();
             return Results.NoContent();
@@ -228,7 +234,7 @@ static class FormEndpoints
             if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var model = await db.ModelVersions.SingleOrDefaultAsync(m => m.Id == id);
             if (model is null) return Results.NotFound();
-            var organizationIds = body.OrganizationIds.Distinct().ToArray();
+            var organizationIds = (body.OrganizationIds ?? []).Distinct().ToArray();
             if (organizationIds.Length == 0) return Results.BadRequest("Choose at least one organization.");
             var known = await db.Organizations.CountAsync(o => organizationIds.Contains(o.Id));
             if (known != organizationIds.Length) return Results.BadRequest("An organization does not exist.");
@@ -244,6 +250,27 @@ static class FormEndpoints
         });
     }
 
+    /// <summary>Names records depend on: every type and property has one, and none repeats where it would clash.</summary>
+    private static string? ModelProblems(JsonElement types)
+    {
+        var typeNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var type in types.EnumerateArray())
+        {
+            var name = type.ValueKind == JsonValueKind.Object && type.TryGetProperty("name", out var typeName) && typeName.ValueKind == JsonValueKind.String ? typeName.GetString()?.Trim() ?? "" : "";
+            if (name.Length == 0) return "Every type needs a name.";
+            if (!typeNames.Add(name)) return $"The type name {name} is used twice.";
+            if (!type.TryGetProperty("properties", out var properties) || properties.ValueKind != JsonValueKind.Array) continue;
+            var propertyNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var property in properties.EnumerateArray())
+            {
+                var propertyName = property.ValueKind == JsonValueKind.Object && property.TryGetProperty("name", out var nameNode) && nameNode.ValueKind == JsonValueKind.String ? nameNode.GetString()?.Trim() ?? "" : "";
+                if (propertyName.Length == 0) return $"Every property of {name} needs a name.";
+                if (!propertyNames.Add(propertyName)) return $"{name} has two properties named {propertyName}.";
+            }
+        }
+        return null;
+    }
+
     private static InterpretationRun NewRun(FormDefinition form) => new()
     {
         Id = Guid.NewGuid(),
@@ -257,14 +284,21 @@ static class FormEndpoints
     private static JsonElement? ParseOrNull(string? json)
     {
         if (string.IsNullOrWhiteSpace(json)) return null;
-        using var document = JsonDocument.Parse(json);
-        return document.RootElement.Clone();
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            return document.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
-    private static bool IsAdmin(HttpContext http) => ((AppUser)http.Items["user"]!).Role == "admin";
+    private static bool IsAdmin(HttpContext http) => Auth.IsAdmin(http);
 }
 
-sealed record FormBody(string Address, string? Description);
+sealed record FormBody(string? Address, string? Description);
 sealed record DescriptionBody(string? Description);
 sealed record ModelBody(JsonElement Model);
-sealed record PublishBody(Guid[] OrganizationIds);
+sealed record PublishBody(Guid[]? OrganizationIds);

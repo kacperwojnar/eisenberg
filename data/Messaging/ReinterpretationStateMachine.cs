@@ -56,7 +56,14 @@ public sealed class ReinterpretationStateMachine : MassTransitStateMachine<Reint
         Event(() => InterpretationFinished, e =>
         {
             e.CorrelateBy((saga, context) => saga.RunId == context.Message.RunId);
-            e.OnMissingInstance(m => m.Discard());
+            // A run that stops at once (not connected) can finish before this process has stored its
+            // start, because the two messages travel on different queues. When the run belongs to a
+            // process, fail the delivery so the endpoint's retry tries again once the process is stored.
+            // (Redeliver would not help: the redelivered copy keeps its message id, and the inbox drops it.)
+            // A plain run has no process, and its event is dropped.
+            e.OnMissingInstance(m => m.ExecuteAsync(context => context.Message.ProcessId is not null
+                ? throw new InvalidOperationException($"Process {context.Message.ProcessId} for run {context.Message.RunId} is not stored yet.")
+                : Task.CompletedTask));
         });
         Event(() => DraftAccepted, e => { e.CorrelateById(m => m.Message.ProcessId); e.OnMissingInstance(m => m.Discard()); });
         Event(() => RejectedByAdmin, e => { e.CorrelateById(m => m.Message.ProcessId); e.OnMissingInstance(m => m.Discard()); });

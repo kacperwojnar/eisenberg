@@ -34,6 +34,17 @@ public static class Rebuilds
             .ToList();
 
     /// <summary>
+    /// One request per form published to the organization, for the model it publishes now. Every change
+    /// to an organization's documents goes through these, so one queue builds all records and two builds
+    /// of the same records never run side by side.
+    /// </summary>
+    public static async Task<IReadOnlyList<OrganizationRecordsRebuildRequested>> ForOrganizationAsync(EisenbergDb db, Guid organizationId, CancellationToken cancellationToken = default)
+    {
+        var current = await Publication.CurrentAsync(db, [organizationId], cancellationToken);
+        return current.Select(row => new OrganizationRecordsRebuildRequested(Guid.NewGuid(), organizationId, row.FormId, row.ModelId)).ToList();
+    }
+
+    /// <summary>
     /// A request is stale when the form has since published another model, or the organization no
     /// longer receives the form. The newer publication carries its own request.
     /// </summary>

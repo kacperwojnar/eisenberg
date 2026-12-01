@@ -10,4 +10,7 @@
   <ItemGroup>
     <EmbeddedResource Include="Interpretation\*.js" LogicalName="%(Filename)%(Extension)" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Eisenberg.Tests" />
+  </ItemGroup>
 </Project>

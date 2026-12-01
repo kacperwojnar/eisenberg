@@ -76,7 +76,9 @@ sealed class AnthropicModel(HttpClient http, string endpoint, string apiKey, str
                     break;
                 case AssistantTurn turn:
                     var blocks = new List<JsonObject>();
-                    if (turn.Text.Length > 0) blocks.Add(new JsonObject { ["type"] = "text", ["text"] = turn.Text });
+                    // The Messages API refuses an assistant message with no content, which a model can return.
+                    if (turn.Text.Length > 0 || turn.Calls.Count == 0)
+                        blocks.Add(new JsonObject { ["type"] = "text", ["text"] = turn.Text.Length > 0 ? turn.Text : "(no reply)" });
                     blocks.AddRange(turn.Calls.Select(call => new JsonObject
                     {
                         ["type"] = "tool_use",
