@@ -1,11 +1,9 @@
-# Three workloads. Create the secret from the environment before applying:
+# The same three workloads for a Kubernetes cluster, for when one server is no longer enough. The
+# server deployment today is infra/docker-compose.yml. Create the secret from the environment first:
 #   kubectl create secret generic eisenberg --from-env-file=.env
-# The secret must contain DATABASE_URL, RABBITMQ_URL, PUBLIC_API_URL, WEB_ORIGIN, ENTRA_TENANT_ID,
-# ENTRA_API_CLIENT_ID, ADMIN_EMAILS, BLOB_CONNECTION_STRING, and the service keys that are set.
-# Do not set DEVELOPMENT_AUTH.
-# The RabbitMQ broker must have the rabbitmq_delayed_message_exchange plugin enabled (see infra/rabbitmq/Dockerfile).
-# Pods do not share a disk, so file bytes and run screenshots need Blob Storage (BLOB_CONNECTION_STRING).
-# The worker runs as one replica: record rebuilds run one at a time on it. The API and the website scale out.
+# It needs every setting in .env.example plus RABBITMQ_URL, WEB_ORIGIN and PUBLIC_API_URL. The services
+# refuse to start when one is missing. The broker needs the rabbitmq_delayed_message_exchange plugin
+# (see infra/rabbitmq/Dockerfile). The worker runs as one replica: record rebuilds run one at a time.
 # Expose the website and the API with the ingress of your cluster; the API address is PUBLIC_API_URL.
 apiVersion: apps/v1
 kind: Deployment
@@ -29,8 +27,6 @@ spec:
           env:
             - name: ASPNETCORE_URLS
               value: http://+:5000
-            - name: DEVELOPMENT_AUTH
-              value: "false"
           envFrom:
             - secretRef:
                 name: eisenberg

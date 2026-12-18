@@ -6,6 +6,8 @@ using Microsoft.EntityFrameworkCore;
 
 static class FormEndpoints
 {
+    private const int MaxDescriptionLength = 20000;
+
     public static void MapForms(this WebApplication app)
     {
         app.MapGet("/admin/forms", async (HttpContext http, EisenbergDb db) =>
@@ -36,15 +38,14 @@ static class FormEndpoints
             }));
         });
 
-        app.MapPost("/admin/forms", async (FormBody body, HttpContext http, EisenbergDb db, Messaging publisher, IPublishEndpoint bus) =>
+        app.MapPost("/admin/forms", async (FormBody body, HttpContext http, EisenbergDb db, IPublishEndpoint bus) =>
         {
             if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-            if (!publisher.IsConnected)
-                return Results.Problem("RABBITMQ_URL is required.", statusCode: StatusCodes.Status503ServiceUnavailable);
             if (!Uri.TryCreate(body.Address?.Trim(), UriKind.Absolute, out var address) || address.Scheme is not ("http" or "https"))
                 return Results.BadRequest("The address must be an http or https URL.");
             var description = body.Description?.Trim() ?? "";
-            if (description.Length > 20000) return Results.BadRequest("The description is longer than 20000 characters.");
+            if (description.Length > MaxDescriptionLength)
+                return Results.BadRequest($"The description is longer than {MaxDescriptionLength} characters.");
             var form = new FormDefinition
             {
                 Id = Guid.NewGuid(),
@@ -91,17 +92,28 @@ static class FormEndpoints
             var form = await db.Forms.SingleOrDefaultAsync(f => f.Id == id);
             if (form is null) return Results.NotFound();
             var description = body.Description?.Trim() ?? "";
-            if (description.Length > 20000) return Results.BadRequest("The description is longer than 20000 characters.");
+            if (description.Length > MaxDescriptionLength)
+                return Results.BadRequest($"The description is longer than {MaxDescriptionLength} characters.");
             form.Description = description;
             await db.SaveChangesAsync();
             return Results.NoContent();
         });
 
-        app.MapPost("/admin/forms/{id:guid}/runs", async (Guid id, HttpContext http, EisenbergDb db, Messaging publisher, IPublishEndpoint bus) =>
+        app.MapPost("/admin/forms/{id:guid}/archive", async (Guid id, HttpContext http, EisenbergDb db, IPublishEndpoint bus) =>
         {
             if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-            if (!publisher.IsConnected)
-                return Results.Problem("RABBITMQ_URL is required.", statusCode: StatusCodes.Status503ServiceUnavailable);
+            var form = await db.Forms.SingleOrDefaultAsync(f => f.Id == id);
+            if (form is null) return Results.NotFound();
+            if (form.FillFrozenByProcessId is not null)
+                return Results.Conflict("The form is being reinterpreted; archive it when the process ends.");
+            await bus.Publish(new FormArchived(form.Id, DateTimeOffset.UtcNow));
+            await db.SaveChangesAsync();
+            return Results.Accepted();
+        });
+
+        app.MapPost("/admin/forms/{id:guid}/runs", async (Guid id, HttpContext http, EisenbergDb db, IPublishEndpoint bus) =>
+        {
+            if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var form = await db.Forms.SingleOrDefaultAsync(f => f.Id == id);
             if (form is null) return Results.NotFound();
             if (await db.InterpretationRuns.AnyAsync(r => r.FormId == id &&
@@ -160,7 +172,7 @@ static class FormEndpoints
                 run.FinishedAt,
                 run.ActionCount,
                 run.StateCount,
-                report = ParseOrNull(run.ReportJson),
+                report = JsonOrNull(run.ReportJson),
                 modelId,
                 artifacts
             });
@@ -201,14 +213,14 @@ static class FormEndpoints
                 model.Status,
                 model.CreatedAt,
                 model.PublishedAt,
-                model = ParseOrNull(model.ModelJson),
+                model = JsonOrNull(model.ModelJson),
                 choiceLists = lists.Select(c => new
                 {
                     c.Id,
                     c.ControlKey,
                     c.IsComplete,
-                    dependsOn = ParseOrNull(c.DependsOnJson),
-                    choices = ParseOrNull(c.ChoicesJson)
+                    dependsOn = JsonOrNull(c.DependsOnJson),
+                    choices = JsonOrNull(c.ChoicesJson)
                 })
             });
         });
@@ -281,7 +293,7 @@ static class FormEndpoints
         CreatedAt = DateTimeOffset.UtcNow
     };
 
-    private static JsonElement? ParseOrNull(string? json)
+    private static JsonElement? JsonOrNull(string? json)
     {
         if (string.IsNullOrWhiteSpace(json)) return null;
         try

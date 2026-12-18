@@ -6,16 +6,17 @@ const account = document.getElementById("account");
 let selected = null;
 
 async function apiBase() {
-  const stored = await chrome.storage.sync.get({ apiBase: "http://localhost:5000" });
-  return String(stored.apiBase || "http://localhost:5000").replace(/\/+$/, "");
+  const stored = await chrome.storage.sync.get({ apiBase: "" });
+  const base = String(stored.apiBase || "").replace(/\/+$/, "");
+  if (!base) throw new Error("The API address is not known yet. Set the website address in the extension options, then open the website once.");
+  return base;
 }
 
 async function authHeaders(json) {
-  const stored = await chrome.storage.local.get({ token: "", devUser: "user" });
+  const stored = await chrome.storage.local.get({ token: "" });
   const headers = {};
   if (json) headers["Content-Type"] = "application/json";
   if (stored.token) headers.Authorization = "Bearer " + stored.token;
-  headers["X-Dev-User"] = stored.devUser === "admin" ? "admin" : "user";
   return headers;
 }
 
@@ -471,7 +472,7 @@ document.getElementById("chat").addEventListener("submit", async (event) => {
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if ((area === "local" && (changes.token || changes.devUser)) || (area === "sync" && changes.apiBase)) load();
+  if ((area === "local" && changes.token) || (area === "sync" && changes.apiBase)) load();
 });
 chrome.tabs.onActivated.addListener(() => { if (!selected) load(); });
 load();

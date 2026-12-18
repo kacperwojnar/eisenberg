@@ -73,3 +73,9 @@ These are the choices made where the product plan left a question open. Each one
 35. The admin chooses the freeze mode when starting a reinterpretation from a form-change report: pause filling (`block`) or only warn users (`warn`).
 
 36. `GET /health` on the API and the worker checks the database, and `GET /healthz` on the website answers without calling the API. Neither needs a sign-in. The API and the worker both create missing tables on start, under a Postgres advisory lock.
+
+37. There is no local mode. Development login, the seeded accounts, the local file folder, local reading of plain-text files, the local record matcher, the in-memory message bus, and the offline Python tools are gone. Every hosted service is required, and the API and the worker refuse to start while a setting is empty. This replaces decisions 19, 20 and 22, and the local parts of decisions 14, 21, 34 and 36: artifacts are stored only in Blob Storage, and the API allows only `WEB_ORIGIN` and the extension.
+
+38. The schema is EF Core migrations in `data/Migrations`, applied by whichever of the API and the worker starts first, under EF Core's migration lock. This replaces the start-up script of decision 36.
+
+39. The first deployment is one server: Docker Compose runs Caddy, the website, the API, the worker, and RabbitMQ with the delayed-message plugin on a volume. One host name serves the website and, under `/api`, the API. Postgres stays on Neon, documents on Blob Storage, and the index on Qdrant Cloud. Logs and metrics go to Application Insights.

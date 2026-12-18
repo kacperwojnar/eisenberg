@@ -13,15 +13,6 @@ sealed class DocumentIndex(IConfiguration configuration, IHttpClientFactory http
     private const int MaxFragmentCharacters = 24_000;
     private const int EmbeddingBatch = 16;
 
-    /// <summary>Embeddings and Qdrant are both needed to write.</summary>
-    public bool CanWrite =>
-        !string.IsNullOrWhiteSpace(configuration["FOUNDRY_ENDPOINT"]) &&
-        !string.IsNullOrWhiteSpace(configuration["FOUNDRY_API_KEY"]) &&
-        !string.IsNullOrWhiteSpace(configuration["QDRANT_URL"]);
-
-    /// <summary>Only Qdrant is needed to remove.</summary>
-    public bool CanDelete => !string.IsNullOrWhiteSpace(configuration["QDRANT_URL"]);
-
     private string EmbeddingDeployment =>
         string.IsNullOrWhiteSpace(configuration["FOUNDRY_EMBEDDING_DEPLOYMENT"])
             ? "text-embedding-3-large"
@@ -60,7 +51,6 @@ sealed class DocumentIndex(IConfiguration configuration, IHttpClientFactory http
     /// <summary>Removes every fragment of a file. A missing collection means there is nothing to remove.</summary>
     public async Task DeleteAsync(Guid fileId, CancellationToken cancellationToken)
     {
-        if (!CanDelete) return;
         await DeleteFileAsync(Qdrant(), fileId, cancellationToken);
     }
 
@@ -69,8 +59,7 @@ sealed class DocumentIndex(IConfiguration configuration, IHttpClientFactory http
     private HttpClient Qdrant()
     {
         var http = httpFactory.CreateClient();
-        if (!string.IsNullOrWhiteSpace(configuration["QDRANT_API_KEY"]))
-            http.DefaultRequestHeaders.TryAddWithoutValidation("api-key", configuration["QDRANT_API_KEY"]);
+        http.DefaultRequestHeaders.TryAddWithoutValidation("api-key", configuration["QDRANT_API_KEY"]);
         return http;
     }
 

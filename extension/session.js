@@ -3,7 +3,7 @@
 // options. Any other site could pretend to be the website and point the extension at its own server.
 (async () => {
   if (document.documentElement.dataset.eisenberg !== "web") return;
-  const { webOrigin } = await chrome.storage.sync.get({ webOrigin: "http://localhost:3000" });
+  const { webOrigin } = await chrome.storage.sync.get({ webOrigin: "" });
   const allowed = String(webOrigin || "")
     .split(/[\s,]+/)
     .map((origin) => origin.trim().replace(/\/+$/, ""))
@@ -11,9 +11,6 @@
   if (!allowed.includes(location.origin)) return;
 
   const api = document.querySelector('meta[name="eisenberg-api"]')?.content || "";
-  await chrome.storage.local.set({
-    token: sessionStorage.getItem("eisenberg-token") || "",
-    devUser: localStorage.getItem("eisenberg-dev-user") === "admin" ? "admin" : "user"
-  });
+  await chrome.storage.local.set({ token: sessionStorage.getItem("eisenberg-token") || "" });
   if (/^https?:\/\//i.test(api)) await chrome.storage.sync.set({ apiBase: api.replace(/\/+$/, "") });
 })();

@@ -7,9 +7,8 @@ using Microsoft.EntityFrameworkCore;
 namespace Eisenberg.Worker.Instances;
 
 /// <summary>
-/// Builds an organization's records for one model from the readings of all its documents: Claude Haiku
-/// when Foundry is connected, the local matcher otherwise. Only <see cref="RecordsRebuildConsumer"/>
-/// calls it, one build at a time.
+/// Builds an organization's records for one model from the readings of all its documents with Claude
+/// Haiku. Only <see cref="RecordsRebuildConsumer"/> calls it, one build at a time.
 /// </summary>
 sealed class InstanceBuilder(IConfiguration configuration, IHttpClientFactory httpFactory, ILogger<InstanceBuilder> logger)
 {
@@ -31,10 +30,7 @@ sealed class InstanceBuilder(IConfiguration configuration, IHttpClientFactory ht
             db.Instances.RemoveRange(generated);
             return;
         }
-        var model = ChatModel();
-        if (model is null)
-            await BuildLocalAsync(db, organizationId, modelId, readings, cancellationToken);
-        else if (!await BuildModelAsync(db, model, organizationId, modelId, readings, cancellationToken))
+        if (!await BuildModelAsync(db, ChatModel(), organizationId, modelId, readings, cancellationToken))
             throw new InvalidOperationException("The record builder returned no records.");
     }
 
@@ -47,12 +43,10 @@ sealed class InstanceBuilder(IConfiguration configuration, IHttpClientFactory ht
         return rows.Select(file => (file.Id, file.OriginalFileName, file.Reading!)).ToList();
     }
 
-    private IChatModel? ChatModel()
+    private IChatModel ChatModel()
     {
-        var endpoint = configuration["FOUNDRY_ENDPOINT"];
-        var apiKey = configuration["FOUNDRY_API_KEY"];
-        if (string.IsNullOrWhiteSpace(endpoint) || string.IsNullOrWhiteSpace(apiKey))
-            return null;
+        var endpoint = configuration["FOUNDRY_ENDPOINT"]!;
+        var apiKey = configuration["FOUNDRY_API_KEY"]!;
         var deployment = string.IsNullOrWhiteSpace(configuration["FOUNDRY_CHAT_DEPLOYMENT"]) ? "claude-haiku-5-5" : configuration["FOUNDRY_CHAT_DEPLOYMENT"]!;
         var http = httpFactory.CreateClient("interpretation");
         return ChatModels.Create(http, endpoint, apiKey, deployment);
@@ -132,52 +126,6 @@ sealed class InstanceBuilder(IConfiguration configuration, IHttpClientFactory ht
             });
         }
         return true;
-    }
-
-    private async Task BuildLocalAsync(EisenbergDb db, Guid organizationId, Guid modelId, List<(Guid Id, string Name, string Text)> readings, CancellationToken cancellationToken)
-    {
-        var version = await db.ModelVersions.SingleOrDefaultAsync(item => item.Id == modelId, cancellationToken);
-        if (version is null) return;
-        var lists = await db.ChoiceLists.Where(list => list.ModelId == modelId).ToListAsync(cancellationToken);
-        var built = LocalRecords.FromReadings(
-            version.ModelJson,
-            lists.Select(list => (list.Id.ToString(), list.IsComplete, list.ChoicesJson)),
-            readings.Select(reading => (reading.Name, reading.Text)));
-        var stale = await db.Instances.Where(instance => instance.OrganizationId == organizationId && instance.ModelId == modelId && instance.Generated).ToListAsync(cancellationToken);
-        db.Instances.RemoveRange(stale);
-        var now = DateTimeOffset.UtcNow;
-        foreach (var record in built)
-        {
-            var sources = new JsonObject();
-            foreach (var pair in record.Sources)
-            {
-                var file = readings.FirstOrDefault(reading => string.Equals(reading.Name, pair.Value.FileName, StringComparison.OrdinalIgnoreCase));
-                var entry = new JsonObject
-                {
-                    ["fileName"] = pair.Value.FileName,
-                    ["location"] = pair.Value.Location
-                };
-                if (pair.Value.Page is int page)
-                    entry["page"] = page;
-                if (file.Id != Guid.Empty)
-                    entry["fileId"] = file.Id.ToString();
-                sources[pair.Key] = entry;
-            }
-            db.Instances.Add(new FormInstance
-            {
-                Id = Guid.NewGuid(),
-                OrganizationId = organizationId,
-                ModelId = modelId,
-                TypeName = record.TypeName,
-                Label = record.Label,
-                ValuesJson = JsonSerializer.Serialize(record.Values),
-                SourcesJson = sources.ToJsonString(),
-                Generated = true,
-                CreatedAt = now,
-                UpdatedAt = now
-            });
-        }
-        logger.LogInformation("Local extractor built {Count} records for model {ModelId}", built.Count, modelId);
     }
 
     private const string System = """

@@ -1,38 +1,51 @@
-# Local run: the two services (api, worker), the website, and local stand-ins for Postgres and RabbitMQ.
-# Development login is on. Open http://localhost:3000 and use the switch in the sidebar.
-# Optional service keys (Foundry, Content Understanding, Qdrant, Playwright) are read from ../.env.
+# eisenberg on one server: Caddy (HTTPS from Let's Encrypt), the website, the API, the worker, and
+# RabbitMQ with the delayed-message plugin. Postgres (Neon), Blob Storage, Foundry, Content
+# Understanding, Qdrant Cloud, the Playwright workspace, Entra External ID and Application Insights
+# are hosted services; their addresses and keys come from ../.env (see ../.env.example).
+#
+# Run from the repository root:
+#   docker compose --env-file .env -f infra/docker-compose.yml up -d --build
+#
+# One public address serves everything: https://SITE_HOST is the website and https://SITE_HOST/api
+# is the API. Only Caddy publishes ports. RabbitMQ and the services are reachable only inside this
+# Compose network.
 name: eisenberg
 services:
-  postgres:
-    image: postgres:17
-    environment:
-      POSTGRES_USER: eisenberg
-      POSTGRES_PASSWORD: eisenberg
-      POSTGRES_DB: eisenberg
+  caddy:
+    image: caddy:2
     ports:
-      - "5432:5432"
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      SITE_HOST: ${SITE_HOST:?Set SITE_HOST to the server's public host name}
     volumes:
-      - eisenberg-postgres:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U eisenberg -d eisenberg"]
-      interval: 2s
-      timeout: 5s
-      retries: 20
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - web
+      - api
+    restart: unless-stopped
 
   rabbitmq:
     build:
       context: rabbitmq
+    # RabbitMQ keeps its data under the node name, so the host name must not change between restarts.
+    hostname: rabbitmq
     environment:
-      RABBITMQ_DEFAULT_USER: eisenberg
-      RABBITMQ_DEFAULT_PASS: eisenberg
-    ports:
-      - "5672:5672"
-      - "15672:15672"
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?Set RABBITMQ_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD}
+    volumes:
+      # Queues and scheduled messages (sign-in deadlines, reinterpretation timeouts, read retries).
+      - rabbitmq-data:/var/lib/rabbitmq
+    mem_limit: 512m
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
-      interval: 5s
+      interval: 10s
       timeout: 10s
-      retries: 20
+      retries: 12
+    restart: unless-stopped
 
   api:
     build:
@@ -40,19 +53,12 @@ services:
       dockerfile: api/Dockerfile
     env_file:
       - path: ../.env
-        required: false
+        required: true
     environment:
-      DATABASE_URL: postgresql://eisenberg:eisenberg@postgres:5432/eisenberg
-      RABBITMQ_URL: amqp://eisenberg:eisenberg@rabbitmq:5672
-      FILE_STORAGE_ROOT: /data/files
-      DEVELOPMENT_AUTH: "true"
-    ports:
-      - "5000:5000"
-    volumes:
-      - eisenberg-files:/data/files
+      ASPNETCORE_URLS: http://+:5000
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      WEB_ORIGIN: https://${SITE_HOST}
     depends_on:
-      postgres:
-        condition: service_healthy
       rabbitmq:
         condition: service_healthy
     restart: unless-stopped
@@ -63,16 +69,11 @@ services:
       dockerfile: worker/Dockerfile
     env_file:
       - path: ../.env
-        required: false
+        required: true
     environment:
-      DATABASE_URL: postgresql://eisenberg:eisenberg@postgres:5432/eisenberg
-      RABBITMQ_URL: amqp://eisenberg:eisenberg@rabbitmq:5672
-      FILE_STORAGE_ROOT: /data/files
-    volumes:
-      - eisenberg-files:/data/files
+      ASPNETCORE_URLS: http://+:5001
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
     depends_on:
-      postgres:
-        condition: service_healthy
       rabbitmq:
         condition: service_healthy
     restart: unless-stopped
@@ -83,13 +84,12 @@ services:
       dockerfile: Dockerfile
     environment:
       API_BASE_URL: http://api:5000
-      PUBLIC_API_URL: http://localhost:5000
-    ports:
-      - "3000:3000"
+      PUBLIC_API_URL: https://${SITE_HOST}/api
     depends_on:
       - api
     restart: unless-stopped
 
 volumes:
-  eisenberg-files:
-  eisenberg-postgres:
+  caddy-data:
+  caddy-config:
+  rabbitmq-data:

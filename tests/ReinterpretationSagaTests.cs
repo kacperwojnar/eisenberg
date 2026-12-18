@@ -98,7 +98,7 @@ public class ReinterpretationSagaTests
     [Fact]
     public async Task A_run_that_finishes_before_its_process_is_stored_still_fails_the_process()
     {
-        // The worker can finish a run that is not connected before the saga has stored its start. With the
+        // The worker can finish a run that stops at once before the saga has stored its start. With the
         // retry the worker endpoints use, the early event is tried again and finds the process.
         var provider = new ServiceCollection()
             .AddSingleton(new ReinterpretationTimeouts(TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(30)))
@@ -121,7 +121,7 @@ public class ReinterpretationSagaTests
         var saga = harness.GetSagaStateMachineHarness<ReinterpretationStateMachine, ReinterpretationState>();
         var ids = NewIds();
 
-        await harness.Bus.Publish(new InterpretationFinished(ids.Run, ids.Form, false, null, "Not connected.", ids.Process));
+        await harness.Bus.Publish(new InterpretationFinished(ids.Run, ids.Form, false, null, "The address did not open.", ids.Process));
         await Task.Delay(100);
         await harness.Bus.Publish(new ReinterpretationStarted(ids.Process, ids.Form, ids.Report, ids.Run, ids.Previous, FreezeMode.Block));
 

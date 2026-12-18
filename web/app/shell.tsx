@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
-import { api, authConfiguration, devRole, setDevRole, signInToken, signOut, type AuthMode, type DevRole, type Me } from "../lib/api";
+import { api, signInToken, signOut, type Me } from "../lib/api";
 
 const adminLinks = [
   ["/admin", "Overview"],
@@ -27,29 +27,21 @@ const userOnly = (path: string) => userLinks.some(([href]) => path === href || p
 
 export function Shell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const [mode, setMode] = useState<AuthMode | null>(null);
   const [me, setMe] = useState<Me | null>(null);
-  const [role, setRole] = useState<DevRole>("user");
   const [problem, setProblem] = useState("");
 
   useEffect(() => {
     let stopped = false;
     async function start() {
-      const config = await authConfiguration();
-      if (stopped) return;
-      setMode(config.mode);
       if (pathname === "/login") return;
-      if (config.mode === "entra" && !signInToken()) {
+      if (!signInToken()) {
         window.location.href = "/login";
         return;
       }
-      if (config.mode === "development") setRole(devRole());
-      if (config.mode === "none") return;
       try {
         const current = await api<Me>("/me");
         if (stopped) return;
         setMe(current);
-        setRole(current.role);
       } catch (error) {
         if (!stopped) setProblem((error as Error).message);
       }
@@ -65,14 +57,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
     if (me.role === "admin" && userOnly(pathname)) window.location.replace("/admin");
   }, [me, pathname]);
 
-  function choose(next: DevRole) {
-    setDevRole(next);
-    setRole(next);
-    window.location.href = next === "admin" ? "/admin" : "/files";
-  }
-
   if (pathname === "/login") return <div className="content">{children}</div>;
 
+  const role = me?.role ?? "user";
   const links = role === "admin" ? adminLinks : userLinks;
 
   return (
@@ -87,27 +74,12 @@ export function Shell({ children }: { children: React.ReactNode }) {
           ))}
         </nav>
         <div className="aside-foot">
-          {mode === "entra" && <button type="button" onClick={() => signOut()}>Sign out</button>}
-          {mode === "development" && (
-            <>
-              {/* Development switch. It disappears when Entra External ID is connected. */}
-              <p className="note">Development login</p>
-              <button type="button" onClick={() => choose(role === "admin" ? "user" : "admin")}>
-                Switch to {role === "admin" ? "user" : "admin"}
-              </button>
-            </>
-          )}
+          <button type="button" onClick={() => signOut()}>Sign out</button>
         </div>
       </aside>
       <div className="content">
-        {mode === "none" && (
-          <main>
-            <h1>Sign-in is not configured</h1>
-            <p>Set ENTRA_TENANT_ID and ENTRA_API_CLIENT_ID on the API, or turn on DEVELOPMENT_AUTH for a local setup.</p>
-          </main>
-        )}
-        {problem && mode !== "none" && <p className="failed banner">{problem}</p>}
-        {mode !== "none" && children}
+        {problem && <p className="failed banner">{problem}</p>}
+        {children}
       </div>
     </div>
   );
