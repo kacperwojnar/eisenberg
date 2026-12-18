@@ -56,4 +56,14 @@ public class RebuildsTests
         var version = db.Model.FindEntityType(typeof(RecordRebuild))!.FindProperty(nameof(RecordRebuild.Version))!;
         Assert.True(version.IsConcurrencyToken);
     }
+
+    [Fact]
+    public void The_migrations_match_the_model()
+    {
+        // A changed entity without a new migration would leave the database behind. Add one with
+        // dotnet ef migrations add <Name> --project data --startup-project data.
+        var options = new DbContextOptionsBuilder<EisenbergDb>().UseNpgsql("Host=design-time").Options;
+        using var db = new EisenbergDb(options);
+        Assert.False(db.Database.HasPendingModelChanges());
+    }
 }

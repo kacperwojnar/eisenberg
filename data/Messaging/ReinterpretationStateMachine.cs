@@ -56,7 +56,7 @@ public sealed class ReinterpretationStateMachine : MassTransitStateMachine<Reint
         Event(() => InterpretationFinished, e =>
         {
             e.CorrelateBy((saga, context) => saga.RunId == context.Message.RunId);
-            // A run that stops at once (not connected) can finish before this process has stored its
+            // A run that stops at once (for example, the address does not open) can finish before this process has stored its
             // start, because the two messages travel on different queues. When the run belongs to a
             // process, fail the delivery so the endpoint's retry tries again once the process is stored.
             // (Redeliver would not help: the redelivered copy keeps its message id, and the inbox drops it.)

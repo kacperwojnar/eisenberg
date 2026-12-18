@@ -14,7 +14,7 @@ function origins(text) {
     .join(" ");
 }
 
-chrome.storage.sync.get({ apiBase: "http://localhost:5000", webOrigin: "http://localhost:3000" }, (stored) => {
+chrome.storage.sync.get({ apiBase: "", webOrigin: "" }, (stored) => {
   web.value = stored.webOrigin;
   api.value = stored.apiBase;
 });
@@ -27,8 +27,8 @@ document.getElementById("options").addEventListener("submit", async (event) => {
     saved.textContent = "Enter the website address, for example https://eisenberg.example.com.";
     return;
   }
-  if (!/^https?:\/\//i.test(apiBase)) {
-    saved.textContent = "The API address must start with http:// or https://.";
+  if (apiBase && !/^https:\/\//i.test(apiBase)) {
+    saved.textContent = "The API address must start with https://.";
     return;
   }
   await chrome.storage.sync.set({ webOrigin, apiBase });

@@ -14,11 +14,9 @@ static class ReinterpretationEndpoints
     public static void MapReinterpretations(this WebApplication app)
     {
         // Start from a form-change report: freeze fill, queue the run, and start the process in one save.
-        app.MapPost("/admin/form-changes/{id:guid}/run", async (Guid id, StartBody? body, HttpContext http, EisenbergDb db, Messaging publisher, IPublishEndpoint bus) =>
+        app.MapPost("/admin/form-changes/{id:guid}/run", async (Guid id, StartBody? body, HttpContext http, EisenbergDb db, IPublishEndpoint bus) =>
         {
             if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-            if (!publisher.IsConnected)
-                return Results.Problem("RABBITMQ_URL is required.", statusCode: StatusCodes.Status503ServiceUnavailable);
             var report = await db.FormChangeReports.SingleOrDefaultAsync(item => item.Id == id);
             if (report is null) return Results.NotFound();
             var form = await db.Forms.SingleOrDefaultAsync(item => item.Id == report.FormId);

@@ -103,7 +103,6 @@ public static class RunStatus
     public const string Checking = "checking";
     public const string Finished = "finished";
     public const string Failed = "failed";
-    public const string NotConnected = "not-connected";
 
     public static bool IsActive(string status) =>
         status is Running or WaitingForSignIn or BuildingModel or Checking;

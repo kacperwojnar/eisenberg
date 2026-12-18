@@ -11,6 +11,11 @@ public sealed record FileUploaded(Guid FileId, int Attempt = 1);
 /// <summary>A user deleted a file. The worker removes its fragments from the index and rebuilds the organization's records.</summary>
 public sealed record FileDeleted(Guid FileId, Guid OrganizationId);
 
+// ---- Forms ----
+
+/// <summary>An admin archived a form. The worker stops its queued runs so nothing new is interpreted for it.</summary>
+public sealed record FormArchived(Guid FormId, DateTimeOffset ArchivedAt);
+
 // ---- Interpretation ----
 
 public sealed record InterpretationRequested(Guid RunId);

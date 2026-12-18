@@ -11,13 +11,12 @@ namespace Eisenberg.Data.Messaging;
 /// </summary>
 public static class EisenbergBus
 {
-    public static bool IsConfigured(IConfiguration configuration) =>
-        !string.IsNullOrWhiteSpace(configuration["RABBITMQ_URL"]);
-
     public static IServiceCollection AddEisenbergBus(this IServiceCollection services, IConfiguration configuration,
         Action<IBusRegistrationConfigurator>? register = null)
     {
         var url = configuration["RABBITMQ_URL"];
+        if (string.IsNullOrWhiteSpace(url))
+            throw new InvalidOperationException("RABBITMQ_URL is required.");
         services.AddMassTransit(x =>
         {
             x.SetKebabCaseEndpointNameFormatter();
@@ -28,24 +27,10 @@ public static class EisenbergBus
                 o.UsePostgres();
                 o.QueryDelay = TimeSpan.FromSeconds(1);
                 o.DuplicateDetectionWindow = TimeSpan.FromDays(7);
-                o.UseBusOutbox(b =>
-                {
-                    // Without a broker the rows wait in the database until a process with one starts.
-                    if (string.IsNullOrWhiteSpace(url)) b.DisableDeliveryService();
-                });
+                o.UseBusOutbox();
             });
             x.AddDelayedMessageScheduler();
             register?.Invoke(x);
-
-            if (string.IsNullOrWhiteSpace(url))
-            {
-                x.UsingInMemory((context, cfg) =>
-                {
-                    cfg.UseDelayedMessageScheduler();
-                    cfg.ConfigureEndpoints(context);
-                });
-                return;
-            }
 
             var address = new Uri(url);
             x.UsingRabbitMq((context, cfg) =>

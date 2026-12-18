@@ -47,12 +47,10 @@ static class FileEndpoints
             return Results.Json(FileReading.Body(file, instances));
         });
 
-        app.MapPost("/files", async (HttpRequest request, HttpContext http, EisenbergDb db, FileStore store, Messaging publisher, IPublishEndpoint bus, ILogger<FileStore> logger) =>
+        app.MapPost("/files", async (HttpRequest request, HttpContext http, EisenbergDb db, FileStore store, IPublishEndpoint bus, ILogger<FileStore> logger) =>
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
-            if (!publisher.IsConnected)
-                return Results.Problem("RABBITMQ_URL is required.", statusCode: StatusCodes.Status503ServiceUnavailable);
             if (!request.HasFormContentType) return Results.BadRequest("Expected a file upload.");
             var form = await request.ReadFormAsync();
             if (!Guid.TryParse(form["organizationId"], out var organizationId))
@@ -119,38 +117,23 @@ static class FileEndpoints
     }
 }
 
-sealed class FileStore
+/// <summary>File bytes in Azure Blob Storage.</summary>
+sealed class FileStore(IConfiguration configuration)
 {
-    private readonly string _root;
-    private readonly string? _connection;
-
-    public FileStore(IConfiguration configuration)
-    {
-        _connection = configuration["BLOB_CONNECTION_STRING"];
-        _root = StoredFiles.Root(configuration["FILE_STORAGE_ROOT"]);
-    }
-
-    public bool IsUnderRoot(string path)
-    {
-        var full = Path.GetFullPath(path);
-        var prefix = _root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        return full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
-    }
+    private readonly string _connection = configuration["BLOB_CONNECTION_STRING"]!;
 
     public async Task<string> SaveAsync(Guid id, IFormFile file)
     {
         await using var stream = file.OpenReadStream();
-        return await StoredFiles.SaveAsync(_connection, _root, id, stream);
+        return await StoredFiles.SaveAsync(_connection, id, stream);
     }
 
     public Task DeleteAsync(string location) => StoredFiles.DeleteAsync(_connection, location);
 
-    /// <summary>Opens a stored artifact or file, or returns null when it is gone or outside the storage.</summary>
+    /// <summary>Opens a stored artifact or file, or returns null when it is gone.</summary>
     public async Task<Stream?> OpenAsync(string location, CancellationToken cancellationToken)
     {
-        if (!StoredFiles.IsBlob(location) && (!IsUnderRoot(location) || !File.Exists(location)))
-            return null;
-        if (StoredFiles.IsBlob(location) && !await StoredFiles.ExistsAsync(_connection, location, cancellationToken))
+        if (!await StoredFiles.ExistsAsync(_connection, location, cancellationToken))
             return null;
         return await StoredFiles.OpenReadAsync(_connection, location, cancellationToken);
     }

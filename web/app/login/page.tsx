@@ -25,10 +25,6 @@ export default function LoginPage() {
   useEffect(() => {
     const run = async () => {
       const config = await authConfiguration();
-      if (config.mode !== "entra" || !config.tenantId || !config.clientId) {
-        window.location.replace("/");
-        return;
-      }
       if (signInToken()) {
         window.location.replace("/");
         return;

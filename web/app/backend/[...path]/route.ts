@@ -2,12 +2,13 @@ import { NextRequest } from "next/server";
 
 export const dynamic = "force-dynamic";
 
-const forwarded = ["authorization", "x-dev-user", "content-type", "accept"];
+const forwarded = ["authorization", "content-type", "accept"];
 
 async function proxy(request: NextRequest, path: string[]) {
   if (path.some((part) => part === ".." || part.includes("\\") || part.includes(":")))
     return new Response("Bad path.", { status: 400 });
-  const base = (process.env.API_BASE_URL || "http://localhost:5000").replace(/\/$/, "");
+  if (!process.env.API_BASE_URL) return new Response("API_BASE_URL is not set on the website.", { status: 503 });
+  const base = process.env.API_BASE_URL.replace(/\/$/, "");
   const url = new URL(`${base}/${path.join("/")}`);
   url.search = request.nextUrl.search;
   const headers = new Headers();

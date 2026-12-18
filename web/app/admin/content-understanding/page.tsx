@@ -25,15 +25,13 @@ function sentence(file: FileRow) {
 
 export default function ContentUnderstandingPage() {
   const [enabled, setEnabled] = useState(false);
-  const [connected, setConnected] = useState(false);
   const [files, setFiles] = useState<FileRow[]>([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
   async function load() {
-    const global = await api<{ enabled: boolean; connected: boolean }>("/content-understanding");
+    const global = await api<{ enabled: boolean }>("/content-understanding");
     setEnabled(global.enabled);
-    setConnected(global.connected);
     setFiles(await api<FileRow[]>("/admin/files"));
   }
 
@@ -63,9 +61,7 @@ export default function ContentUnderstandingPage() {
     <main className="wide">
       <h1>Reading</h1>
       <p className="note">
-        Content Understanding is <strong>{connected ? "connected" : "not connected"}</strong>.
-        {!connected && " Until it is, plain-text files are read locally and other files wait."}
-        {" "}The most specific switch wins: this import, otherwise the user, otherwise the switch for everyone.
+        The most specific switch wins: this import, otherwise the user, otherwise the switch for everyone.
         Turning a switch on reads again the files that have no reading yet. Files are not uploaded or deleted here.
       </p>
       {error && <p className="failed">{error}</p>}

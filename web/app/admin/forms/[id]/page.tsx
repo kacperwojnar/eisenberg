@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, apiBlobUrl } from "../../../../lib/api";
+import { api, apiBlobUrl, archiveForm } from "../../../../lib/api";
 import ProcessPanel from "./process";
 
 type Organization = { id: string; name: string };
@@ -164,6 +164,11 @@ export default function FormPage() {
     await loadForm();
   }, "Run started.");
 
+  const archive = () => act(async () => {
+    await archiveForm(id);
+    await loadForm();
+  }, "Form archived. Queued runs are being stopped.");
+
   const signedIn = () => act(async () => {
     await api(`/admin/runs/${runId}/signed-in`, { method: "POST" });
   }, "The run continues.");
@@ -235,6 +240,7 @@ export default function FormPage() {
           <div className="row">
             <button type="submit">Save description</button>
             <button type="button" onClick={startRun} disabled={!!form.fillFrozen || (!!run && activeStatuses.includes(run.status))}>Start a new run</button>
+            <button type="button" onClick={archive} disabled={!!form.fillFrozen}>Archive form</button>
           </div>
         </form>
       </section>

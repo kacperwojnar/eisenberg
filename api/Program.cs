@@ -1,4 +1,5 @@
 using Eisenberg.Data;
+using Azure.Monitor.OpenTelemetry.AspNetCore;
 using Eisenberg.Data.Messaging;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.EntityFrameworkCore;
@@ -6,27 +7,27 @@ using Microsoft.EntityFrameworkCore;
 var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.AddEnvironmentVariables();
 
-var databaseUrl = builder.Configuration["DATABASE_URL"];
-if (string.IsNullOrWhiteSpace(databaseUrl))
-    throw new InvalidOperationException("DATABASE_URL is required.");
+RequiredSettings.Check(builder.Configuration, "The API",
+    "DATABASE_URL", "RABBITMQ_URL", "BLOB_CONNECTION_STRING",
+    "FOUNDRY_ENDPOINT", "FOUNDRY_API_KEY",
+    "ENTRA_TENANT_ID", "ENTRA_API_CLIENT_ID", "ADMIN_EMAILS",
+    "WEB_ORIGIN", "APPLICATIONINSIGHTS_CONNECTION_STRING");
+
+builder.Services.AddOpenTelemetry().UseAzureMonitor();
 builder.Services.AddDbContext<EisenbergDb>(options =>
-    options.UseNpgsql(ConnectionStrings.ToNpgsql(databaseUrl)));
+    options.UseNpgsql(ConnectionStrings.ToNpgsql(builder.Configuration["DATABASE_URL"]!)));
 builder.Services.AddSingleton<FileStore>();
-builder.Services.AddSingleton<Messaging>();
 // The API only publishes. Every publish goes through the EF outbox and commits with the request's save.
 builder.Services.AddEisenbergBus(builder.Configuration);
 builder.Services.AddHttpClient<FoundryChatClient>(client => client.Timeout = TimeSpan.FromMinutes(2));
-var webOrigin = builder.Configuration["WEB_ORIGIN"]?.Trim().TrimEnd('/');
+var webOrigin = builder.Configuration["WEB_ORIGIN"]!.Trim().TrimEnd('/');
 builder.Services.AddCors(options =>
 {
+    // The website and the browser extension. Nothing else calls the API from a browser.
     options.AddDefaultPolicy(policy =>
         policy.SetIsOriginAllowed(origin =>
-                origin.StartsWith("http://localhost:", StringComparison.OrdinalIgnoreCase) ||
-                origin.StartsWith("https://localhost:", StringComparison.OrdinalIgnoreCase) ||
-                origin.StartsWith("http://127.0.0.1:", StringComparison.OrdinalIgnoreCase) ||
-                origin.StartsWith("https://127.0.0.1:", StringComparison.OrdinalIgnoreCase) ||
                 origin.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase) ||
-                (!string.IsNullOrWhiteSpace(webOrigin) && string.Equals(origin.TrimEnd('/'), webOrigin, StringComparison.OrdinalIgnoreCase)))
+                string.Equals(origin.TrimEnd('/'), webOrigin, StringComparison.OrdinalIgnoreCase))
             .AllowAnyHeader()
             .AllowAnyMethod());
 });
@@ -63,13 +64,7 @@ app.MapGet("/health", async (EisenbergDb db, CancellationToken cancellationToken
         : Results.Json(new { status = "database unavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable));
 
 app.MapGet("/auth", (IConfiguration config) =>
-{
-    var tenant = config["ENTRA_TENANT_ID"];
-    var clientId = config["ENTRA_API_CLIENT_ID"];
-    if (string.IsNullOrWhiteSpace(tenant) || string.IsNullOrWhiteSpace(clientId))
-        return Results.Json(new { mode = Auth.DevelopmentEnabled(config) ? "development" : "none" });
-    return Results.Json(new { mode = "entra", tenantId = tenant, clientId });
-});
+    Results.Json(new { tenantId = config["ENTRA_TENANT_ID"], clientId = config["ENTRA_API_CLIENT_ID"] }));
 
 app.MapGet("/me", (HttpContext http) =>
 {
@@ -92,9 +87,3 @@ app.MapReinterpretations();
 app.MapActivity();
 
 app.Run();
-
-/// <summary>Whether a broker is configured. Without one, published messages wait in the outbox.</summary>
-sealed class Messaging(IConfiguration configuration)
-{
-    public bool IsConnected => EisenbergBus.IsConfigured(configuration);
-}
