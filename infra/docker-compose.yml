@@ -102,6 +102,7 @@ services:
     environment:
       ASPNETCORE_URLS: http://+:5101
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+      IDENTITY_DATABASE_URL: ${IDENTITY_DATABASE_URL:-}
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
       KAFKA_BOOTSTRAP: kafka:9092
       ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:?Set ENTRA_TENANT_ID}
@@ -127,6 +128,9 @@ services:
     environment:
       ASPNETCORE_URLS: http://+:5102
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+      DOCUMENTS_DATABASE_URL: ${DOCUMENTS_DATABASE_URL:-}
+      IDENTITY_URL: http://identity:5101
+      RECORDS_URL: http://records:5103
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
       KAFKA_BOOTSTRAP: kafka:9092
       BLOB_CONNECTION_STRING: ${BLOB_CONNECTION_STRING:?Set BLOB_CONNECTION_STRING}
@@ -135,6 +139,10 @@ services:
       WEB_ORIGIN: https://${SITE_HOST}
       APPLICATIONINSIGHTS_CONNECTION_STRING: ${APPLICATIONINSIGHTS_CONNECTION_STRING:?Set APPLICATIONINSIGHTS_CONNECTION_STRING}
     depends_on:
+      identity:
+        condition: service_started
+      records:
+        condition: service_started
       rabbitmq:
         condition: service_healthy
       kafka:
@@ -152,6 +160,8 @@ services:
     environment:
       ASPNETCORE_URLS: http://+:5103
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+      RECORDS_DATABASE_URL: ${RECORDS_DATABASE_URL:-}
+      IDENTITY_URL: http://identity:5101
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
       KAFKA_BOOTSTRAP: kafka:9092
       ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:?Set ENTRA_TENANT_ID}
@@ -159,6 +169,8 @@ services:
       WEB_ORIGIN: https://${SITE_HOST}
       APPLICATIONINSIGHTS_CONNECTION_STRING: ${APPLICATIONINSIGHTS_CONNECTION_STRING:?Set APPLICATIONINSIGHTS_CONNECTION_STRING}
     depends_on:
+      identity:
+        condition: service_started
       rabbitmq:
         condition: service_healthy
       kafka:
@@ -176,6 +188,9 @@ services:
     environment:
       ASPNETCORE_URLS: http://+:5104
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+      FILL_DATABASE_URL: ${FILL_DATABASE_URL:-}
+      IDENTITY_URL: http://identity:5101
+      RECORDS_URL: http://records:5103
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
       KAFKA_BOOTSTRAP: kafka:9092
       FOUNDRY_ENDPOINT: ${FOUNDRY_ENDPOINT:?Set FOUNDRY_ENDPOINT}
@@ -189,6 +204,10 @@ services:
       WEB_ORIGIN: https://${SITE_HOST}
       APPLICATIONINSIGHTS_CONNECTION_STRING: ${APPLICATIONINSIGHTS_CONNECTION_STRING:?Set APPLICATIONINSIGHTS_CONNECTION_STRING}
     depends_on:
+      identity:
+        condition: service_started
+      records:
+        condition: service_started
       rabbitmq:
         condition: service_healthy
       kafka:
@@ -206,6 +225,8 @@ services:
     environment:
       ASPNETCORE_URLS: http://+:5105
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+      FORMS_DATABASE_URL: ${FORMS_DATABASE_URL:-}
+      IDENTITY_URL: http://identity:5101
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
       KAFKA_BOOTSTRAP: kafka:9092
       BLOB_CONNECTION_STRING: ${BLOB_CONNECTION_STRING:?Set BLOB_CONNECTION_STRING}
@@ -214,6 +235,8 @@ services:
       WEB_ORIGIN: https://${SITE_HOST}
       APPLICATIONINSIGHTS_CONNECTION_STRING: ${APPLICATIONINSIGHTS_CONNECTION_STRING:?Set APPLICATIONINSIGHTS_CONNECTION_STRING}
     depends_on:
+      identity:
+        condition: service_started
       rabbitmq:
         condition: service_healthy
       kafka:
@@ -231,6 +254,8 @@ services:
     environment:
       ASPNETCORE_URLS: http://+:5106
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+      ACTIVITY_DATABASE_URL: ${ACTIVITY_DATABASE_URL:-}
+      IDENTITY_URL: http://identity:5101
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
       KAFKA_BOOTSTRAP: kafka:9092
       ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:?Set ENTRA_TENANT_ID}
@@ -238,6 +263,8 @@ services:
       WEB_ORIGIN: https://${SITE_HOST}
       APPLICATIONINSIGHTS_CONNECTION_STRING: ${APPLICATIONINSIGHTS_CONNECTION_STRING:?Set APPLICATIONINSIGHTS_CONNECTION_STRING}
     depends_on:
+      identity:
+        condition: service_started
       rabbitmq:
         condition: service_healthy
       kafka:

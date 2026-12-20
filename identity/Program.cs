@@ -1,6 +1,6 @@
 using Eisenberg.Host;
 
-var builder = ServiceHost.Create(args, "The identity service", "ADMIN_EMAILS");
+var builder = ServiceHost.Create(args, "The identity service", "IDENTITY_DATABASE_URL", "ADMIN_EMAILS");
 var app = builder.Build();
 await ServiceHost.UsePipelineAsync(app, seed: true);
 app.MapGet("/auth", (IConfiguration config) =>

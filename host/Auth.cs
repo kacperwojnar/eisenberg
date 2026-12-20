@@ -1,4 +1,5 @@
 using System.IdentityModel.Tokens.Jwt;
+using System.Text.Json;
 using Eisenberg.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Protocols;
@@ -21,7 +22,7 @@ public static class Auth
 
     public static string NormalizeEmail(string? email) => (email ?? "").Trim().ToLowerInvariant();
 
-    public static void UseEisenbergAuth(this WebApplication app) => app.Use(async (context, next) =>
+    public static void UseEisenbergAuth(this WebApplication app, bool directory = true) => app.Use(async (context, next) =>
     {
         if (HttpMethods.IsOptions(context.Request.Method) || Open.Any(path => context.Request.Path.StartsWithSegments(path)))
         {
@@ -29,34 +30,97 @@ public static class Auth
             return;
         }
         var config = context.RequestServices.GetRequiredService<IConfiguration>();
-        var db = context.RequestServices.GetRequiredService<EisenbergDb>();
         var header = context.Request.Headers.Authorization.ToString();
         if (!header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
         {
             await Refuse(context, StatusCodes.Status401Unauthorized, "Sign in.");
             return;
         }
-        var email = await EntraTokens.EmailAsync(header["Bearer ".Length..].Trim(), config["ENTRA_TENANT_ID"]!, config["ENTRA_API_CLIENT_ID"]!, context.RequestAborted);
-        if (email is null)
+        AppUser? user;
+        if (directory)
         {
-            await Refuse(context, StatusCodes.Status401Unauthorized, "The sign-in token was rejected or has expired. Sign in again.");
-            return;
+            var db = context.RequestServices.GetRequiredService<EisenbergDb>();
+            var email = await EntraTokens.EmailAsync(header["Bearer ".Length..].Trim(), config["ENTRA_TENANT_ID"]!, config["ENTRA_API_CLIENT_ID"]!, context.RequestAborted);
+            if (email is null)
+            {
+                await Refuse(context, StatusCodes.Status401Unauthorized, "The sign-in token was rejected or has expired. Sign in again.");
+                return;
+            }
+            var normalized = NormalizeEmail(email);
+            user = await db.Users.Include(u => u.Memberships).SingleOrDefaultAsync(u => u.Email.ToLower() == normalized, context.RequestAborted);
+            if (user is null)
+            {
+                await Refuse(context, StatusCodes.Status403Forbidden, "This account is not a user of eisenberg. Ask an admin to add it.");
+                return;
+            }
+            if (user.Disabled)
+            {
+                await Refuse(context, StatusCodes.Status403Forbidden, "This account is disabled. Ask an admin to enable it.");
+                return;
+            }
         }
-        var normalized = NormalizeEmail(email);
-        var user = await db.Users.Include(u => u.Memberships).SingleOrDefaultAsync(u => u.Email.ToLower() == normalized, context.RequestAborted);
-        if (user is null)
+        else
         {
-            await Refuse(context, StatusCodes.Status403Forbidden, "This account is not a user of eisenberg. Ask an admin to add it.");
-            return;
-        }
-        if (user.Disabled)
-        {
-            await Refuse(context, StatusCodes.Status403Forbidden, "This account is disabled. Ask an admin to enable it.");
-            return;
+            var loaded = await LoadFromIdentity(context, config, header);
+            if (loaded is null) return;
+            user = loaded;
         }
         context.Items["user"] = user;
         await next();
     });
+
+    private static async Task<AppUser?> LoadFromIdentity(HttpContext context, IConfiguration config, string header)
+    {
+        var identity = (config["IDENTITY_URL"] ?? "http://identity:5101").TrimEnd('/');
+        var http = context.RequestServices.GetRequiredService<IHttpClientFactory>().CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Get, identity + "/me");
+        request.Headers.TryAddWithoutValidation("Authorization", header);
+        var correlation = context.Request.Headers["X-Correlation-Id"].ToString();
+        if (!string.IsNullOrWhiteSpace(correlation))
+            request.Headers.TryAddWithoutValidation("X-Correlation-Id", correlation);
+        HttpResponseMessage response;
+        try
+        {
+            response = await http.SendAsync(request, context.RequestAborted);
+        }
+        catch (Exception)
+        {
+            await Refuse(context, StatusCodes.Status503ServiceUnavailable, "The identity service is not reachable.");
+            return null;
+        }
+        using (response)
+        {
+            var text = await response.Content.ReadAsStringAsync(context.RequestAborted);
+            if (!response.IsSuccessStatusCode)
+            {
+                await Refuse(context, (int)response.StatusCode, string.IsNullOrWhiteSpace(text) ? "Sign in." : text);
+                return null;
+            }
+            using var document = JsonDocument.Parse(text);
+            var root = document.RootElement;
+            var user = new AppUser
+            {
+                Id = root.GetProperty("id").GetGuid(),
+                Email = root.GetProperty("email").GetString() ?? "",
+                Role = root.GetProperty("role").GetString() ?? "user"
+            };
+            if (root.TryGetProperty("memberships", out var memberships) && memberships.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var row in memberships.EnumerateArray())
+                {
+                    user.Memberships.Add(new Membership
+                    {
+                        UserId = user.Id,
+                        OrganizationId = row.GetProperty("organizationId").GetGuid(),
+                        CanUpload = !row.TryGetProperty("canUpload", out var upload) || upload.GetBoolean(),
+                        CanEdit = !row.TryGetProperty("canEdit", out var edit) || edit.GetBoolean(),
+                        CanFill = !row.TryGetProperty("canFill", out var fill) || fill.GetBoolean()
+                    });
+                }
+            }
+            return user;
+        }
+    }
 
     private static async Task Refuse(HttpContext context, int status, string text)
     {

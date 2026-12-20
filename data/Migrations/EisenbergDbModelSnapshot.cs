@@ -17,6 +17,7 @@ namespace Eisenberg.Data.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
+                .HasDefaultSchema("public")
                 .HasAnnotation("ProductVersion", "10.0.0")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
@@ -55,7 +56,7 @@ namespace Eisenberg.Data.Migrations
 
                     b.HasIndex("CreatedAt");
 
-                    b.ToTable("AdminNotices", (string)null);
+                    b.ToTable("AdminNotices", "activity");
                 });
 
             modelBuilder.Entity("Eisenberg.Data.AppUser", b =>
@@ -80,7 +81,7 @@ namespace Eisenberg.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.ToTable("Users");
+                    b.ToTable("Users", "identity");
                 });
 
             modelBuilder.Entity("Eisenberg.Data.AuditEntry", b =>
@@ -110,7 +111,7 @@ namespace Eisenberg.Data.Migrations
 
                     b.HasIndex("At");
 
-                    b.ToTable("AuditEntries");
+                    b.ToTable("AuditEntries", "activity");
                 });
 
             modelBuilder.Entity("Eisenberg.Data.ChoiceList", b =>
@@ -141,7 +142,7 @@ namespace Eisenberg.Data.Migrations
 
                     b.HasIndex("ModelId");
 
-                    b.ToTable("ChoiceLists");
+                    b.ToTable("ChoiceLists", "forms");
                 });
 
             modelBuilder.Entity("Eisenberg.Data.FillSession", b =>
@@ -173,7 +174,7 @@ namespace Eisenberg.Data.Migrations
                     b.HasIndex("UserId", "InstanceId")
                         .IsUnique();
 
-                    b.ToTable("FillSessions");
+                    b.ToTable("FillSessions", "fill");
                 });
 
             modelBuilder.Entity("Eisenberg.Data.FilledFormInfo", b =>
@@ -208,7 +209,7 @@ namespace Eisenberg.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.ToTable("FilledForms");
+                    b.ToTable("FilledForms", "fill");
                 });
 
             modelBuilder.Entity("Eisenberg.Data.FormChangeReport", b =>
@@ -240,7 +241,7 @@ namespace Eisenberg.Data.Migrations
 
                     b.HasIndex("HandledAt");
 
-                    b.ToTable("FormChangeReports");
+                    b.ToTable("FormChangeReports", "forms");
                 });
 
             modelBuilder.Entity("Eisenberg.Data.FormDefinition", b =>
@@ -285,7 +286,7 @@ namespace Eisenberg.Data.Migrations
 
                     b.HasIndex("ArchivedAt");
 
-                    b.ToTable("Forms");
+                    b.ToTable("Forms", "forms");
                 });
 
             modelBuilder.Entity("Eisenberg.Data.FormInstance", b =>
@@ -339,7 +340,7 @@ namespace Eisenberg.Data.Migrations
 
                     b.HasIndex("OrganizationId", "ModelId");
 
-                    b.ToTable("Instances");
+                    b.ToTable("Instances", "records");
                 });
 
             modelBuilder.Entity("Eisenberg.Data.FormModelVersion", b =>
@@ -378,7 +379,7 @@ namespace Eisenberg.Data.Migrations
                     b.HasIndex("FormId", "Number")
                         .IsUnique();
 
-                    b.ToTable("ModelVersions");
+                    b.ToTable("ModelVersions", "forms");
                 });
 
             modelBuilder.Entity("Eisenberg.Data.FormPublication", b =>
@@ -393,7 +394,7 @@ namespace Eisenberg.Data.Migrations
 
                     b.HasIndex("OrganizationId");
 
-                    b.ToTable("FormPublications");
+                    b.ToTable("FormPublications", "forms");
                 });
 
             modelBuilder.Entity("Eisenberg.Data.GlobalContentUnderstanding", b =>
@@ -409,7 +410,7 @@ namespace Eisenberg.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.ToTable("GlobalContentUnderstanding");
+                    b.ToTable("GlobalContentUnderstanding", "identity");
                 });
 
             modelBuilder.Entity("Eisenberg.Data.InterpretationRun", b =>
@@ -461,7 +462,7 @@ namespace Eisenberg.Data.Migrations
 
                     b.HasIndex("FormId");
 
-                    b.ToTable("InterpretationRuns");
+                    b.ToTable("InterpretationRuns", "forms");
                 });
 
             modelBuilder.Entity("Eisenberg.Data.KafkaOutboxMessage", b =>
@@ -496,7 +497,7 @@ namespace Eisenberg.Data.Migrations
 
                     b.HasIndex("PublishedAt");
 
-                    b.ToTable("KafkaOutbox", (string)null);
+                    b.ToTable("KafkaOutbox", "messaging");
                 });
 
             modelBuilder.Entity("Eisenberg.Data.Membership", b =>
@@ -520,7 +521,7 @@ namespace Eisenberg.Data.Migrations
 
                     b.HasIndex("OrganizationId");
 
-                    b.ToTable("Memberships");
+                    b.ToTable("Memberships", "identity");
                 });
 
             modelBuilder.Entity("Eisenberg.Data.Organization", b =>
@@ -543,7 +544,7 @@ namespace Eisenberg.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.ToTable("Organizations");
+                    b.ToTable("Organizations", "identity");
                 });
 
             modelBuilder.Entity("Eisenberg.Data.ProcessedKafkaEvent", b =>
@@ -557,7 +558,7 @@ namespace Eisenberg.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.ToTable("ProcessedKafkaEvents", (string)null);
+                    b.ToTable("ProcessedKafkaEvents", "messaging");
                 });
 
             modelBuilder.Entity("Eisenberg.Data.RecordMigration", b =>
@@ -611,7 +612,7 @@ namespace Eisenberg.Data.Migrations
                     b.HasIndex("ProcessId", "OrganizationId")
                         .IsUnique();
 
-                    b.ToTable("RecordMigrations");
+                    b.ToTable("RecordMigrations", "forms");
                 });
 
             modelBuilder.Entity("Eisenberg.Data.RecordRebuild", b =>
@@ -650,7 +651,7 @@ namespace Eisenberg.Data.Migrations
 
                     b.HasIndex("OrganizationId", "ModelId");
 
-                    b.ToTable("RecordRebuilds");
+                    b.ToTable("RecordRebuilds", "records");
                 });
 
             modelBuilder.Entity("Eisenberg.Data.RecordsChange", b =>
@@ -681,7 +682,7 @@ namespace Eisenberg.Data.Migrations
 
                     b.HasIndex("OrganizationId", "Id");
 
-                    b.ToTable("RecordsChanges");
+                    b.ToTable("RecordsChanges", "records");
                 });
 
             modelBuilder.Entity("Eisenberg.Data.ReinterpretationState", b =>
@@ -737,7 +738,7 @@ namespace Eisenberg.Data.Migrations
 
                     b.HasIndex("FormId");
 
-                    b.ToTable("Reinterpretations", (string)null);
+                    b.ToTable("Reinterpretations", "forms");
                 });
 
             modelBuilder.Entity("Eisenberg.Data.RunArtifact", b =>
@@ -775,7 +776,7 @@ namespace Eisenberg.Data.Migrations
 
                     b.HasIndex("RunId", "Sequence");
 
-                    b.ToTable("RunArtifacts");
+                    b.ToTable("RunArtifacts", "forms");
                 });
 
             modelBuilder.Entity("Eisenberg.Data.SettingsMismatch", b =>
@@ -802,7 +803,7 @@ namespace Eisenberg.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.ToTable("SettingsMismatches");
+                    b.ToTable("SettingsMismatches", "identity");
                 });
 
             modelBuilder.Entity("Eisenberg.Data.StoredFile", b =>
@@ -852,7 +853,7 @@ namespace Eisenberg.Data.Migrations
 
                     b.HasIndex("UploadedByUserId", "OrganizationId", "ContentSha256");
 
-                    b.ToTable("Files");
+                    b.ToTable("Files", "documents");
                 });
 
             modelBuilder.Entity("Eisenberg.Data.UsageEvent", b =>
@@ -883,7 +884,7 @@ namespace Eisenberg.Data.Migrations
 
                     b.HasIndex("OrganizationId", "Kind");
 
-                    b.ToTable("UsageEvents");
+                    b.ToTable("UsageEvents", "activity");
                 });
 
             modelBuilder.Entity("MassTransit.EntityFrameworkCoreIntegration.InboxState", b =>
@@ -930,7 +931,7 @@ namespace Eisenberg.Data.Migrations
 
                     b.HasIndex("Delivered");
 
-                    b.ToTable("InboxState");
+                    b.ToTable("InboxState", "messaging");
                 });
 
             modelBuilder.Entity("MassTransit.EntityFrameworkCoreIntegration.OutboxMessage", b =>
@@ -1021,7 +1022,7 @@ namespace Eisenberg.Data.Migrations
                     b.HasIndex("InboxMessageId", "InboxConsumerId", "SequenceNumber")
                         .IsUnique();
 
-                    b.ToTable("OutboxMessage");
+                    b.ToTable("OutboxMessage", "messaging");
                 });
 
             modelBuilder.Entity("MassTransit.EntityFrameworkCoreIntegration.OutboxState", b =>
@@ -1051,7 +1052,7 @@ namespace Eisenberg.Data.Migrations
 
                     b.HasIndex("Created");
 
-                    b.ToTable("OutboxState");
+                    b.ToTable("OutboxState", "messaging");
                 });
 
             modelBuilder.Entity("Eisenberg.Data.ChoiceList", b =>

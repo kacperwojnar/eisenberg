@@ -120,7 +120,7 @@ A settings report is a separate thing. The user can read each organization's set
 
 `api` is the only public HTTP door. It routes each call to `identity`, `documents`, `records`, `fill`, `forms` or `activity`. Background work is split into four worker roles: `documents`, `interpretation`, `records` and `process`. None of them has a public site. The website is a container, but it is not a service: nothing calls it to do work. The extension is not a container at all. RabbitMQ carries commands. Kafka carries domain events.
 
-`data` is the class library both services reference. It is not deployed alone. One PostgreSQL schema means the API can insert a file row and the worker can update that same row after reading it.
+`data` is the class library the services reference. It is not deployed alone. PostgreSQL is still one database, split into schemas: `identity`, `documents`, `forms`, `records`, `fill`, `activity` and `messaging`. Each HTTP service can take its own connection string and falls back to `DATABASE_URL`. Sign-in is checked by `identity`. The other HTTP services ask `identity` who the caller is, and `documents` and `fill` ask `records` for records instead of reading those tables.
 
 ```mermaid
 flowchart LR
@@ -246,7 +246,7 @@ flowchart LR
 | Login | Microsoft Entra External ID, because the users are customers. `ADMIN_EMAILS` names the first admins of a deployment. |
 | Services | .NET 11 and ASP.NET Core, one container each for `api` and `worker`. |
 | Website container | The Next.js application. It is not a microservice. |
-| Database | PostgreSQL on Neon, through EF Core. The schema is EF Core migrations in `data/Migrations`. |
+| Database | PostgreSQL on Neon, through EF Core. Tables live in one schema per bounded context. Migrations are in `data/Migrations`. |
 | Queue | RabbitMQ with the delayed-message exchange plugin, through MassTransit 8.5 with the EF Core outbox. It runs on the server next to the services. |
 | File bytes | Azure Blob Storage. |
 | Reading | Azure Content Understanding, standard mode. Pro mode is not used. |

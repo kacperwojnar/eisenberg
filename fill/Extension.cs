@@ -33,13 +33,15 @@ static class ExtensionEndpoints
             return Results.Json(rows.Select(session => new { session.Id, session.OrganizationId, session.FormId, session.InstanceId, session.Step, session.UpdatedAt }));
         });
 
-        app.MapPost("/fill-sessions", async (FillSessionBody body, HttpContext http, EisenbergDb db) =>
+        app.MapPost("/fill-sessions", async (FillSessionBody body, HttpContext http, EisenbergDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
             if (!Access.CanFill(user, body.OrganizationId))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             if (body.Step < 1) return Results.BadRequest("The step is required.");
+            if (!await RecordsLookup.BelongsAsync(http, httpFactory, configuration, body.InstanceId, body.OrganizationId))
+                return Results.BadRequest("The record does not belong to this organization.");
             var session = await db.FillSessions.SingleOrDefaultAsync(item => item.UserId == user.Id && item.InstanceId == body.InstanceId);
             if (session is null)
             {
@@ -59,7 +61,7 @@ static class ExtensionEndpoints
             return Results.Json(new { session.Id, session.Step });
         });
 
-        app.MapPost("/filled-forms", async (SummaryBody body, HttpContext http, EisenbergDb db) =>
+        app.MapPost("/filled-forms", async (SummaryBody body, HttpContext http, EisenbergDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -68,7 +70,7 @@ static class ExtensionEndpoints
             var summary = body.Summary?.Trim() ?? "";
             if (summary.Length == 0) return Results.BadRequest("The summary is required.");
             if (body.InstanceId is Guid instanceId &&
-                !await db.Instances.AnyAsync(instance => instance.Id == instanceId && instance.OrganizationId == body.OrganizationId))
+                !await RecordsLookup.BelongsAsync(http, httpFactory, configuration, instanceId, body.OrganizationId))
                 return Results.BadRequest("The record does not belong to this organization.");
             var info = new FilledFormInfo
             {
@@ -86,13 +88,13 @@ static class ExtensionEndpoints
             return Results.Json(new { info.Id });
         });
 
-        app.MapPost("/form-changes", async (FormChangeBody body, HttpContext http, EisenbergDb db) =>
+        app.MapPost("/form-changes", async (FormChangeBody body, HttpContext http, EisenbergDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
             if (!Access.CanFill(user, body.OrganizationId))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
-            var publishedHere = await db.FormPublications.AnyAsync(item => item.FormId == body.FormId && item.OrganizationId == body.OrganizationId);
+            var publishedHere = await RecordsLookup.PublishedAsync(http, httpFactory, configuration, body.FormId, body.OrganizationId);
             if (!publishedHere) return Results.BadRequest("That form is not published to this organization.");
             var text = body.Text?.Trim() ?? "";
             if (text.Length == 0) return Results.BadRequest("Text is required.");
@@ -239,6 +241,45 @@ sealed class FoundryChatClient(IConfiguration configuration, HttpClient http, IL
             logger.LogWarning(ex, "The Foundry call failed");
             return null;
         }
+    }
+}
+
+static class RecordsLookup
+{
+    public static async Task<bool> BelongsAsync(HttpContext http, IHttpClientFactory httpFactory, IConfiguration configuration, Guid instanceId, Guid organizationId)
+    {
+        using var response = await Send(http, httpFactory, configuration, $"/form-instances/{instanceId}");
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound || response.StatusCode == System.Net.HttpStatusCode.Forbidden)
+            return false;
+        response.EnsureSuccessStatusCode();
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(http.RequestAborted));
+        return document.RootElement.GetProperty("organizationId").GetGuid() == organizationId;
+    }
+
+    public static async Task<bool> PublishedAsync(HttpContext http, IHttpClientFactory httpFactory, IConfiguration configuration, Guid formId, Guid organizationId)
+    {
+        using var response = await Send(http, httpFactory, configuration, "/published-models");
+        response.EnsureSuccessStatusCode();
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(http.RequestAborted));
+        if (document.RootElement.ValueKind != JsonValueKind.Array) return false;
+        foreach (var row in document.RootElement.EnumerateArray())
+        {
+            if (row.GetProperty("formId").GetGuid() == formId && row.GetProperty("organizationId").GetGuid() == organizationId)
+                return true;
+        }
+        return false;
+    }
+
+    private static async Task<HttpResponseMessage> Send(HttpContext http, IHttpClientFactory httpFactory, IConfiguration configuration, string path)
+    {
+        var records = (configuration["RECORDS_URL"] ?? "http://records:5103").TrimEnd('/');
+        var client = httpFactory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Get, records + path);
+        request.Headers.TryAddWithoutValidation("Authorization", http.Request.Headers.Authorization.ToString());
+        var correlation = http.Request.Headers["X-Correlation-Id"].ToString();
+        if (!string.IsNullOrWhiteSpace(correlation))
+            request.Headers.TryAddWithoutValidation("X-Correlation-Id", correlation);
+        return await client.SendAsync(request, http.RequestAborted);
     }
 }
 
