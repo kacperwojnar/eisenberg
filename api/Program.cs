@@ -1,104 +1,85 @@
-using Eisenberg.Data;
-using Azure.Monitor.OpenTelemetry.AspNetCore;
-using Eisenberg.Data.Messaging;
-using Microsoft.AspNetCore.Diagnostics;
-using Microsoft.EntityFrameworkCore;
+using Yarp.ReverseProxy.Configuration;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.AddEnvironmentVariables();
 
-RequiredSettings.Check(builder.Configuration, "The API",
-    "DATABASE_URL", "RABBITMQ_URL", "KAFKA_BOOTSTRAP", "BLOB_CONNECTION_STRING",
-    "FOUNDRY_ENDPOINT", "FOUNDRY_API_KEY",
-    "QDRANT_URL", "QDRANT_API_KEY",
-    "ENTRA_TENANT_ID", "ENTRA_API_CLIENT_ID", "ADMIN_EMAILS",
-    "WEB_ORIGIN", "APPLICATIONINSIGHTS_CONNECTION_STRING");
-
-builder.Services.AddOpenTelemetry().UseAzureMonitor();
-builder.Services.AddDbContext<EisenbergDb>(options =>
-    options.UseNpgsql(ConnectionStrings.ToNpgsql(builder.Configuration["DATABASE_URL"]!)));
-builder.Services.AddSingleton<FileStore>();
-// The API only publishes. Every publish goes through the EF outbox and commits with the request's save.
-builder.Services.AddEisenbergBus(builder.Configuration);
-builder.Services.AddHttpClient<FoundryChatClient>(client => client.Timeout = TimeSpan.FromMinutes(2));
-builder.Services.AddHttpClient();
-builder.Services.AddSingleton<DocumentLookup>();
-var webOrigin = builder.Configuration["WEB_ORIGIN"]!.Trim().TrimEnd('/');
-builder.Services.AddCors(options =>
+var routes = new[]
 {
-    // The website and the browser extension. Nothing else calls the API from a browser.
-    options.AddDefaultPolicy(policy =>
-        policy.SetIsOriginAllowed(origin =>
-                origin.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(origin.TrimEnd('/'), webOrigin, StringComparison.OrdinalIgnoreCase))
-            .AllowAnyHeader()
-            .AllowAnyMethod());
-});
+    Route("identity", 0, "identity", "/auth", "/me", "/organizations/{**catch-all}", "/users/{**catch-all}", "/settings-mismatches", "/content-understanding", "/admin/mismatches", "/admin/files/{**catch-all}", "/files/{id}/content-understanding"),
+    Route("documents", 1, "documents", "/files", "/files/{**catch-all}"),
+    Route("records", 1, "records", "/published-models", "/form-instances/{**catch-all}", "/records-changes", "/records-changes/{**catch-all}"),
+    Route("fill", 1, "fill", "/filled-forms", "/fill-sessions", "/chat", "/computer-use", "/form-changes"),
+    Route("forms", 1, "forms", "/admin/forms/{**catch-all}", "/admin/runs/{**catch-all}", "/admin/artifacts/{**catch-all}", "/admin/models/{**catch-all}", "/admin/form-changes", "/admin/form-changes/{**catch-all}", "/admin/reinterpretations", "/admin/reinterpretations/{**catch-all}"),
+    Route("activity", 1, "activity", "/admin/attention", "/admin/notices/{**catch-all}", "/admin/rebuilds", "/admin/rebuilds/{**catch-all}", "/admin/audit", "/admin/audit.csv", "/admin/usage", "/admin/records", "/admin/records/{**catch-all}")
+};
+
+var clusters = new[]
+{
+    Cluster("identity", Env("IDENTITY_URL", "http://identity:5101")),
+    Cluster("documents", Env("DOCUMENTS_URL", "http://documents:5102")),
+    Cluster("records", Env("RECORDS_URL", "http://records:5103")),
+    Cluster("fill", Env("FILL_URL", "http://fill:5104")),
+    Cluster("forms", Env("FORMS_URL", "http://forms:5105")),
+    Cluster("activity", Env("ACTIVITY_URL", "http://activity:5106"))
+};
+
+builder.Services.AddReverseProxy().LoadFromMemory(routes.SelectMany(route => route).ToArray(), clusters);
+builder.Services.AddHttpClient();
 
 var app = builder.Build();
-
-// An unexpected error answers with one sentence instead of an empty 500, and the details go to the log.
-app.UseExceptionHandler(errors => errors.Run(async context =>
+app.MapGet("/health", async (IHttpClientFactory httpFactory, CancellationToken cancellationToken) =>
 {
-    var error = context.Features.Get<IExceptionHandlerFeature>()?.Error;
-    var status = error switch
+    var http = httpFactory.CreateClient();
+    http.Timeout = TimeSpan.FromSeconds(3);
+    var targets = new Dictionary<string, string>
     {
-        BadHttpRequestException bad => bad.StatusCode,
-        DbUpdateConcurrencyException => StatusCodes.Status409Conflict,
-        _ => StatusCodes.Status500InternalServerError
+        ["identity"] = Env("IDENTITY_URL", "http://identity:5101"),
+        ["documents"] = Env("DOCUMENTS_URL", "http://documents:5102"),
+        ["records"] = Env("RECORDS_URL", "http://records:5103"),
+        ["fill"] = Env("FILL_URL", "http://fill:5104"),
+        ["forms"] = Env("FORMS_URL", "http://forms:5105"),
+        ["activity"] = Env("ACTIVITY_URL", "http://activity:5106")
     };
-    context.Response.StatusCode = status;
-    context.Response.ContentType = "text/plain; charset=utf-8";
-    await context.Response.WriteAsync(status switch
+    var failed = new List<string>();
+    foreach (var (name, url) in targets)
     {
-        StatusCodes.Status409Conflict => "Someone else changed this at the same time. Reload and try again.",
-        < 500 => error?.Message ?? "The request was not understood.",
-        _ => "Something went wrong on the server. The error was logged."
-    });
-}));
-app.UseCors();
-app.Use(async (context, next) =>
-{
-    var correlation = context.Request.Headers["X-Correlation-Id"].ToString();
-    if (string.IsNullOrWhiteSpace(correlation)) correlation = Guid.NewGuid().ToString("N");
-    context.Response.Headers["X-Correlation-Id"] = correlation;
-    using (context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("Eisenberg.Api").BeginScope(new Dictionary<string, object> { ["CorrelationId"] = correlation }))
-        await next();
+        try
+        {
+            using var response = await http.GetAsync(url.TrimEnd('/') + "/health", cancellationToken);
+            if (!response.IsSuccessStatusCode) failed.Add(name);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            failed.Add(name);
+        }
+    }
+    return failed.Count == 0
+        ? Results.Json(new { status = "ok" })
+        : Results.Json(new { status = "unavailable", services = failed }, statusCode: StatusCodes.Status503ServiceUnavailable);
 });
-await Seed.EnsureAsync(app.Services, app.Configuration);
-
-app.UseEisenbergAuth();
-
-app.MapGet("/health", async (EisenbergDb db, IConfiguration configuration, CancellationToken cancellationToken) =>
-{
-    var health = await ServiceHealth.CheckAsync(db, configuration["KAFKA_BOOTSTRAP"], cancellationToken);
-    return health.Ok
-        ? Results.Json(new { status = health.Detail })
-        : Results.Json(new { status = health.Detail }, statusCode: StatusCodes.Status503ServiceUnavailable);
-});
-
-app.MapGet("/auth", (IConfiguration config) =>
-    Results.Json(new { tenantId = config["ENTRA_TENANT_ID"], clientId = config["ENTRA_API_CLIENT_ID"] }));
-
-app.MapGet("/me", (HttpContext http) =>
-{
-    var user = Auth.Current(http);
-    return Results.Json(new
-    {
-        user.Id,
-        user.Email,
-        user.Role,
-        organizationIds = user.Memberships.Select(m => m.OrganizationId),
-        memberships = user.Memberships.Select(m => new { m.OrganizationId, m.CanUpload, m.CanEdit, m.CanFill })
-    });
-});
-
-app.MapDirectory();
-app.MapFiles();
-app.MapRecords();
-app.MapExtension();
-app.MapForms();
-app.MapReinterpretations();
-app.MapActivity();
-
+app.MapReverseProxy();
 app.Run();
+
+static RouteConfig[] Route(string cluster, int order, string prefix, params string[] paths) =>
+    paths.Select((path, index) => new RouteConfig
+    {
+        RouteId = $"{prefix}-{index}",
+        ClusterId = cluster,
+        Order = order,
+        Match = new RouteMatch { Path = path }
+    }).ToArray();
+
+static ClusterConfig Cluster(string id, string address) => new()
+{
+    ClusterId = id,
+    Destinations = new Dictionary<string, DestinationConfig>
+    {
+        ["one"] = new() { Address = address.TrimEnd('/') + "/" }
+    }
+};
+
+static string Env(string name, string fallback)
+{
+    var value = Environment.GetEnvironmentVariable(name);
+    return string.IsNullOrWhiteSpace(value) ? fallback : value;
+}

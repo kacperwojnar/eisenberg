@@ -1,6 +1,13 @@
 <Solution>
   <Project Path="data/Eisenberg.Data.csproj" />
+  <Project Path="host/Eisenberg.Host.csproj" />
   <Project Path="api/Eisenberg.Api.csproj" />
+  <Project Path="identity/Eisenberg.Identity.csproj" />
+  <Project Path="documents/Eisenberg.Documents.csproj" />
+  <Project Path="records/Eisenberg.Records.csproj" />
+  <Project Path="fill/Eisenberg.Fill.csproj" />
+  <Project Path="forms/Eisenberg.Forms.csproj" />
+  <Project Path="activity/Eisenberg.Activity.csproj" />
   <Project Path="worker/Eisenberg.Worker.csproj" />
   <Project Path="tests/Eisenberg.Tests.csproj" />
 </Solution>

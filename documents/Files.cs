@@ -151,28 +151,6 @@ static class FileEndpoints
     }
 }
 
-/// <summary>File bytes in Azure Blob Storage.</summary>
-sealed class FileStore(IConfiguration configuration)
-{
-    private readonly string _connection = configuration["BLOB_CONNECTION_STRING"]!;
-
-    public async Task<string> SaveAsync(Guid id, IFormFile file)
-    {
-        await using var stream = file.OpenReadStream();
-        return await StoredFiles.SaveAsync(_connection, id, stream);
-    }
-
-    public Task DeleteAsync(string location) => StoredFiles.DeleteAsync(_connection, location);
-
-    /// <summary>Opens a stored artifact or file, or returns null when it is gone.</summary>
-    public async Task<Stream?> OpenAsync(string location, CancellationToken cancellationToken)
-    {
-        if (!await StoredFiles.ExistsAsync(_connection, location, cancellationToken))
-            return null;
-        return await StoredFiles.OpenReadAsync(_connection, location, cancellationToken);
-    }
-}
-
 static class FileReading
 {
     public static object Body(StoredFile file, IEnumerable<FormInstance> instances)

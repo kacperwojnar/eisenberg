@@ -28,9 +28,18 @@ spec:
           env:
             - name: ASPNETCORE_URLS
               value: http://+:5000
-          envFrom:
-            - secretRef:
-                name: eisenberg
+            - name: IDENTITY_URL
+              value: http://identity:5101
+            - name: DOCUMENTS_URL
+              value: http://documents:5102
+            - name: RECORDS_URL
+              value: http://records:5103
+            - name: FILL_URL
+              value: http://fill:5104
+            - name: FORMS_URL
+              value: http://forms:5105
+            - name: ACTIVITY_URL
+              value: http://activity:5106
           readinessProbe:
             httpGet:
               path: /health
@@ -59,6 +68,252 @@ spec:
   ports:
     - port: 5000
       targetPort: 5000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: identity
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: identity
+  template:
+    metadata:
+      labels:
+        app: identity
+    spec:
+      containers:
+        - name: identity
+          image: eisenberg-identity:latest
+          ports:
+            - containerPort: 5101
+          env:
+            - name: ASPNETCORE_URLS
+              value: http://+:5101
+          envFrom:
+            - secretRef:
+                name: eisenberg
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 5101
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: identity
+spec:
+  selector:
+    app: identity
+  ports:
+    - port: 5101
+      targetPort: 5101
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: documents
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: documents
+  template:
+    metadata:
+      labels:
+        app: documents
+    spec:
+      containers:
+        - name: documents
+          image: eisenberg-documents:latest
+          ports:
+            - containerPort: 5102
+          env:
+            - name: ASPNETCORE_URLS
+              value: http://+:5102
+          envFrom:
+            - secretRef:
+                name: eisenberg
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 5102
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: documents
+spec:
+  selector:
+    app: documents
+  ports:
+    - port: 5102
+      targetPort: 5102
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: records-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: records-api
+  template:
+    metadata:
+      labels:
+        app: records-api
+    spec:
+      containers:
+        - name: records
+          image: eisenberg-records:latest
+          ports:
+            - containerPort: 5103
+          env:
+            - name: ASPNETCORE_URLS
+              value: http://+:5103
+          envFrom:
+            - secretRef:
+                name: eisenberg
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 5103
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: records
+spec:
+  selector:
+    app: records-api
+  ports:
+    - port: 5103
+      targetPort: 5103
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fill
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: fill
+  template:
+    metadata:
+      labels:
+        app: fill
+    spec:
+      containers:
+        - name: fill
+          image: eisenberg-fill:latest
+          ports:
+            - containerPort: 5104
+          env:
+            - name: ASPNETCORE_URLS
+              value: http://+:5104
+          envFrom:
+            - secretRef:
+                name: eisenberg
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 5104
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fill
+spec:
+  selector:
+    app: fill
+  ports:
+    - port: 5104
+      targetPort: 5104
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: forms
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: forms
+  template:
+    metadata:
+      labels:
+        app: forms
+    spec:
+      containers:
+        - name: forms
+          image: eisenberg-forms:latest
+          ports:
+            - containerPort: 5105
+          env:
+            - name: ASPNETCORE_URLS
+              value: http://+:5105
+          envFrom:
+            - secretRef:
+                name: eisenberg
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 5105
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: forms
+spec:
+  selector:
+    app: forms
+  ports:
+    - port: 5105
+      targetPort: 5105
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: activity
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: activity
+  template:
+    metadata:
+      labels:
+        app: activity
+    spec:
+      containers:
+        - name: activity
+          image: eisenberg-activity:latest
+          ports:
+            - containerPort: 5106
+          env:
+            - name: ASPNETCORE_URLS
+              value: http://+:5106
+          envFrom:
+            - secretRef:
+                name: eisenberg
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 5106
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: activity
+spec:
+  selector:
+    app: activity
+  ports:
+    - port: 5106
+      targetPort: 5106
 ---
 apiVersion: apps/v1
 kind: Deployment

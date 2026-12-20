@@ -7,7 +7,7 @@ using Microsoft.EntityFrameworkCore;
 /// sign in and add the rest. The worker applies the same migrations; EF Core's migration lock lets
 /// whichever service starts first do it.
 /// </summary>
-static class Seed
+public static class Seed
 {
     public static async Task EnsureAsync(IServiceProvider services, IConfiguration configuration)
     {

@@ -118,7 +118,7 @@ A settings report is a separate thing. The user can read each organization's set
 
 ## Architecture
 
-`api` is the only HTTP door. Background work is split into four worker roles: `documents`, `interpretation`, `records` and `process`. None of them has a public site. The website is a container, but it is not a service: nothing calls it to do work. The extension is not a container at all. RabbitMQ carries commands. Kafka carries domain events.
+`api` is the only public HTTP door. It routes each call to `identity`, `documents`, `records`, `fill`, `forms` or `activity`. Background work is split into four worker roles: `documents`, `interpretation`, `records` and `process`. None of them has a public site. The website is a container, but it is not a service: nothing calls it to do work. The extension is not a container at all. RabbitMQ carries commands. Kafka carries domain events.
 
 `data` is the class library both services reference. It is not deployed alone. One PostgreSQL schema means the API can insert a file row and the worker can update that same row after reading it.
 
