@@ -31,10 +31,12 @@ export default function FilesPage() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [query, setQuery] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
 
   async function loadFiles(current: string) {
-    setFiles(current ? await api<FileRow[]>(`/files?organizationId=${current}`) : []);
+    const search = query.trim() ? `&q=${encodeURIComponent(query.trim())}` : "";
+    setFiles(current ? await api<FileRow[]>(`/files?organizationId=${current}${search}`) : []);
   }
 
   useEffect(() => {
@@ -126,6 +128,12 @@ export default function FilesPage() {
           </select>
           <input ref={fileInput} name="file" type="file" multiple required />
           <button type="submit" disabled={busy}>{busy ? "Importing" : "Import"}</button>
+        </form>
+      )}
+      {organizations.length > 0 && (
+        <form className="row" onSubmit={(event) => { event.preventDefault(); loadFiles(organizationId).catch((e: Error) => setError(e.message)); }}>
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search files and readings" aria-label="Search files and readings" />
+          <button type="submit">Search</button>
         </form>
       )}
       <table>

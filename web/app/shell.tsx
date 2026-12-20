@@ -12,7 +12,8 @@ const adminLinks = [
   ["/admin/forms", "Forms"],
   ["/admin/mismatches", "Reports"],
   ["/admin/content-understanding", "Reading"],
-  ["/admin/activity", "Activity"]
+  ["/admin/activity", "Activity"],
+  ["/admin/records", "Records"]
 ];
 
 const userLinks = [

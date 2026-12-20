@@ -121,3 +121,5 @@ These are the choices made where the product plan left a question open. Each one
 59. `GET /form-instances?q=` keeps records whose label, type or values contain the text. A user may upload at most 30 files in 10 minutes.
 
 60. An organization can name properties a record must have before it can be filled. The settings text stays the description users read. An admin can try a failed rebuild again; the retry is a new request.
+
+61. An admin can list records of every organization, including ones that need review. A user can search their own files by file name or by text in the reading.
