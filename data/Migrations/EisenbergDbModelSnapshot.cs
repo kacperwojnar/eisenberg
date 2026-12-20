@@ -507,6 +507,40 @@ namespace Eisenberg.Data.Migrations
                     b.ToTable("KafkaOutbox", "messaging");
                 });
 
+            modelBuilder.Entity("Eisenberg.Data.LiveNotice", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTimeOffset>("At")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("EventId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("OrganizationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EventId");
+
+                    b.HasIndex("OrganizationId", "Id");
+
+                    b.ToTable("LiveNotices", "notify");
+                });
+
             modelBuilder.Entity("Eisenberg.Data.Membership", b =>
                 {
                     b.Property<Guid>("UserId")

@@ -8,6 +8,7 @@
   <Project Path="fill/Eisenberg.Fill.csproj" />
   <Project Path="forms/Eisenberg.Forms.csproj" />
   <Project Path="activity/Eisenberg.Activity.csproj" />
+  <Project Path="notify/Eisenberg.Notify.csproj" />
   <Project Path="worker/Eisenberg.Worker.csproj" />
   <Project Path="tests/Eisenberg.Tests.csproj" />
 </Solution>

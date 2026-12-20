@@ -31,6 +31,7 @@ public sealed class EisenbergDb(DbContextOptions<EisenbergDb> options) : DbConte
     public DbSet<ProcessedKafkaEvent> ProcessedKafkaEvents => Set<ProcessedKafkaEvent>();
     public DbSet<UsageEvent> UsageEvents => Set<UsageEvent>();
     public DbSet<FillSession> FillSessions => Set<FillSession>();
+    public DbSet<LiveNotice> LiveNotices => Set<LiveNotice>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -107,6 +108,8 @@ public sealed class EisenbergDb(DbContextOptions<EisenbergDb> options) : DbConte
         modelBuilder.Entity<ProcessedKafkaEvent>().ToTable("ProcessedKafkaEvents", "messaging");
         modelBuilder.Entity<UsageEvent>().HasIndex(e => e.At);
         modelBuilder.Entity<UsageEvent>().HasIndex(e => new { e.OrganizationId, e.Kind });
+        modelBuilder.Entity<LiveNotice>().HasIndex(n => new { n.OrganizationId, n.Id });
+        modelBuilder.Entity<LiveNotice>().HasIndex(n => n.EventId);
         modelBuilder.Entity<FormDefinition>().HasIndex(f => f.ArchivedAt);
     }
 
@@ -135,6 +138,7 @@ public sealed class EisenbergDb(DbContextOptions<EisenbergDb> options) : DbConte
         modelBuilder.Entity<FillSession>().ToTable("FillSessions", "fill");
         modelBuilder.Entity<AuditEntry>().ToTable("AuditEntries", "activity");
         modelBuilder.Entity<UsageEvent>().ToTable("UsageEvents", "activity");
+        modelBuilder.Entity<LiveNotice>().ToTable("LiveNotices", "notify");
     }
 }
 

@@ -84,6 +84,17 @@ public sealed class RecordsChange
     public DateTimeOffset ChangedAt { get; set; }
 }
 
+/// <summary>One live notice written from a Kafka fact, for the notification stream.</summary>
+public sealed class LiveNotice
+{
+    public long Id { get; set; }
+    public Guid EventId { get; set; }
+    public Guid? OrganizationId { get; set; }
+    public string Kind { get; set; } = "";
+    public string Text { get; set; } = "";
+    public DateTimeOffset At { get; set; }
+}
+
 /// <summary>How far a user got filling one record. The entered values are not stored.</summary>
 public sealed class FillSession
 {

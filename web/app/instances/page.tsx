@@ -127,7 +127,7 @@ export default function InstancesPage() {
     }
     async function listen() {
       const token = (await import("../../lib/api")).signInToken();
-      const response = await fetch("/backend/records-changes/stream", { headers: token ? { Authorization: `Bearer ${token}` } : {}, signal: controller.signal });
+      const response = await fetch("/backend/notifications/stream", { headers: token ? { Authorization: `Bearer ${token}` } : {}, signal: controller.signal });
       if (!response.ok || !response.body) throw new Error("stream");
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
@@ -146,7 +146,7 @@ export default function InstancesPage() {
     }
     listen().catch(() => {
       const timer = setInterval(() => {
-        api<{ latest: number }>(`/records-changes?after=${latest ?? 0}`).then((body) => refresh(body.latest)).catch(() => {});
+        api<{ latest: number }>(`/notifications?after=${latest ?? 0}`).then((body) => refresh(body.latest)).catch(() => {});
       }, 15000);
       controller.signal.addEventListener("abort", () => clearInterval(timer));
     });
