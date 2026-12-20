@@ -3,7 +3,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import { api, attempt } from "../../../lib/api";
 
-type Organization = { id: string; name: string; settingsText: string };
+type Organization = { id: string; name: string; settingsText: string; requiredPropertiesJson?: string };
 
 export default function OrganizationsPage() {
   const [rows, setRows] = useState<Organization[]>([]);
@@ -11,6 +11,7 @@ export default function OrganizationsPage() {
   const [selected, setSelected] = useState("");
   const [rename, setRename] = useState("");
   const [settings, setSettings] = useState("");
+  const [required, setRequired] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -28,6 +29,12 @@ export default function OrganizationsPage() {
     const row = rows.find((item) => item.id === selected);
     setSettings(row?.settingsText ?? "");
     setRename(row?.name ?? "");
+    try {
+      const names = JSON.parse(row?.requiredPropertiesJson || "[]") as string[];
+      setRequired(Array.isArray(names) ? names.join(", ") : "");
+    } catch {
+      setRequired("");
+    }
   }, [selected, rows]);
 
   function run(work: () => Promise<unknown>, done: string) {
@@ -93,6 +100,17 @@ export default function OrganizationsPage() {
               <textarea value={settings} onChange={(e) => setSettings(e.target.value)} rows={6} />
             </label>
             <button type="submit">Replace settings</button>
+          </form>
+          <form className="stack" onSubmit={(event) => {
+            event.preventDefault();
+            const properties = required.split(",").map((name) => name.trim()).filter(Boolean);
+            return run(() => api(`/organizations/${selected}/required-properties`, { method: "PUT", body: JSON.stringify({ properties }) }), "Required properties saved. A record missing one of them cannot be filled.");
+          }}>
+            <label>
+              Required properties
+              <input value={required} onChange={(e) => setRequired(e.target.value)} placeholder="email, phone" />
+            </label>
+            <button type="submit">Save required properties</button>
           </form>
         </>
       )}

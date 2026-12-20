@@ -533,6 +533,10 @@ namespace Eisenberg.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("RequiredPropertiesJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
                     b.Property<string>("SettingsText")
                         .IsRequired()
                         .HasColumnType("text");

@@ -5,6 +5,8 @@ public sealed class Organization
     public Guid Id { get; set; }
     public string Name { get; set; } = "";
     public string SettingsText { get; set; } = "";
+    /// <summary>Property names a record must have before it can be filled for this organization.</summary>
+    public string RequiredPropertiesJson { get; set; } = "[]";
     public List<Membership> Memberships { get; set; } = [];
 }
 

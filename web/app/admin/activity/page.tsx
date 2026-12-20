@@ -113,7 +113,12 @@ export default function ActivityPage() {
                   {rebuildStatus[row.status] ?? row.status}
                   {row.error && <div className="note">{row.error}</div>}
                 </td>
-                <td>{row.attempts}</td>
+                <td>
+                  {row.attempts}
+                  {row.status === "failed" && (
+                    <button type="button" onClick={() => api(`/admin/rebuilds/${row.requestId}/retry`, { method: "POST" }).then(() => load()).catch((e: Error) => setError(e.message))}>Try again</button>
+                  )}
+                </td>
               </tr>
             ))}
             {rebuilds.length === 0 && <tr><td colSpan={5}>No rebuilds yet.</td></tr>}
