@@ -197,6 +197,9 @@ public sealed class FormInstance
     public string ValuesJson { get; set; } = "{}";
     public string SourcesJson { get; set; } = "{}";
     public bool Generated { get; set; } = true;
+    /// <summary>True when a required property is still empty. The record is kept for review and cannot be filled.</summary>
+    public bool NeedsReview { get; set; }
+    public string ReviewJson { get; set; } = "[]";
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
 }

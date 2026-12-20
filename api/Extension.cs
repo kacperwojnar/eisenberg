@@ -24,6 +24,41 @@ static class ExtensionEndpoints
         });
 
         // Create and read only. There is no update and no delete for a filled-form note, ever.
+        app.MapGet("/fill-sessions", async (HttpContext http, EisenbergDb db) =>
+        {
+            var user = Auth.Current(http);
+            if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var rows = await db.FillSessions.AsNoTracking().Where(session => session.UserId == user.Id)
+                .OrderByDescending(session => session.UpdatedAt).Take(200).ToListAsync();
+            return Results.Json(rows.Select(session => new { session.Id, session.OrganizationId, session.FormId, session.InstanceId, session.Step, session.UpdatedAt }));
+        });
+
+        app.MapPost("/fill-sessions", async (FillSessionBody body, HttpContext http, EisenbergDb db) =>
+        {
+            var user = Auth.Current(http);
+            if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
+            if (!Access.CanFill(user, body.OrganizationId))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            if (body.Step < 1) return Results.BadRequest("The step is required.");
+            var session = await db.FillSessions.SingleOrDefaultAsync(item => item.UserId == user.Id && item.InstanceId == body.InstanceId);
+            if (session is null)
+            {
+                session = new FillSession
+                {
+                    Id = Guid.NewGuid(),
+                    OrganizationId = body.OrganizationId,
+                    UserId = user.Id,
+                    FormId = body.FormId,
+                    InstanceId = body.InstanceId
+                };
+                db.FillSessions.Add(session);
+            }
+            session.Step = body.Step;
+            session.UpdatedAt = DateTimeOffset.UtcNow;
+            await db.SaveChangesAsync();
+            return Results.Json(new { session.Id, session.Step });
+        });
+
         app.MapPost("/filled-forms", async (SummaryBody body, HttpContext http, EisenbergDb db) =>
         {
             var user = Auth.Current(http);
@@ -211,3 +246,4 @@ sealed record SummaryBody(Guid OrganizationId, string? Summary, string? FormAddr
 sealed record MessageBody(string? Message);
 sealed record FormChangeBody(Guid OrganizationId, Guid FormId, string? Text);
 sealed record ComputerUseBody(string? Screenshot, string? PageLabel, string? MediaType);
+sealed record FillSessionBody(Guid OrganizationId, Guid FormId, Guid InstanceId, int Step);

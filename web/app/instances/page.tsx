@@ -18,6 +18,8 @@ type Instance = {
   subclassName: string | null;
   label: string;
   generated: boolean;
+  needsReview?: boolean;
+  missing?: string[] | null;
   values: Record<string, string> | null;
   sources: Record<string, Source> | null;
   properties: Property[];
@@ -313,7 +315,7 @@ export default function InstancesPage() {
                   <li key={instance.id}>
                     <button type="button" aria-pressed={selected?.id === instance.id} onClick={() => { setAdding(false); open(instance); }}>
                       <strong>{instance.label || instance.typeName}</strong>
-                      <span>{instance.subclassName || instance.typeName}{instance.generated ? "" : " · corrected or added by hand"}</span>
+                      <span>{instance.subclassName || instance.typeName}{instance.generated ? "" : " · corrected or added by hand"}{instance.needsReview ? " · needs review" : ""}</span>
                     </button>
                   </li>
                 ))}

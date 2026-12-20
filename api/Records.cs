@@ -71,6 +71,8 @@ static class RecordEndpoints
                         instance.SubclassName,
                         instance.Label,
                         instance.Generated,
+                        instance.NeedsReview,
+                        missing = InstanceShape.Parse(instance.ReviewJson),
                         instance.UpdatedAt,
                         values = InstanceShape.Parse(instance.ValuesJson),
                         sources = InstanceShape.Parse(instance.SourcesJson),
@@ -102,6 +104,8 @@ static class RecordEndpoints
             instance.SourcesJson = KeepSources(instance.SourcesJson, instance.ValuesJson, edited);
             instance.ValuesJson = InstanceShape.Serialize(edited);
             instance.Generated = false;
+            instance.NeedsReview = false;
+            instance.ReviewJson = "[]";
             instance.UpdatedAt = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync();
             return Results.NoContent();
@@ -169,6 +173,8 @@ static class RecordEndpoints
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             var row = await CurrentAsync(db, instance.OrganizationId, instance.ModelId);
             if (row is null) return Results.Conflict(Publication.RetiredText);
+            if (instance.NeedsReview)
+                return Results.Conflict("This record is missing required values. Correct it before filling.");
             if (row.Frozen && FreezeMode.Normalize(row.FrozenMode) == FreezeMode.Block)
                 return Results.Json(new { frozen = true, mode = FreezeMode.Block, message = Publication.BlockedText, formId = row.FormId }, statusCode: StatusCodes.Status423Locked);
             var runtime = await Runtimes.OneAsync(db, instance.ModelId);

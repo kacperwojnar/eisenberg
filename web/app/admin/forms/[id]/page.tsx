@@ -338,6 +338,17 @@ export default function FormPage() {
         <section>
           <h2>Model {model.number} ({model.status})</h2>
           {!editable && <p className="note">A published model is not edited. Start a new run for changes.</p>}
+          {form.models.length > 1 && (
+            <p>
+              <button type="button" onClick={() => {
+                const previous = form.models.find((item) => item.id !== model.id);
+                if (!previous) return;
+                api<{ addedTypes: string[]; removedTypes: string[]; addedProperties: string[]; removedProperties: string[] }>(`/admin/models/${model.id}/diff?against=${previous.id}`)
+                  .then((diff) => setNotice(`Compared with model ${previous.number}: added ${diff.addedProperties.join(", ") || "no properties"}; removed ${diff.removedProperties.join(", ") || "no properties"}.`))
+                  .catch((e: Error) => setError(e.message));
+              }}>Compare with the previous model</button>
+            </p>
+          )}
           {draft.types.map((type, typeIndex) => (
             <div key={typeIndex}>
               <h3>

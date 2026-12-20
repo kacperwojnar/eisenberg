@@ -116,12 +116,14 @@ sealed class InstanceBuilder(IConfiguration configuration, IHttpClientFactory ht
             var subclass = item["subclass"] is null || item["subclass"] is JsonValue { } empty && empty.ToJsonString() == "null" ? null : Json.Str(item["subclass"]);
             if (string.IsNullOrWhiteSpace(subclass)) subclass = null;
             var values = valuesNode.ToDictionary(pair => pair.Key, pair => (string?)pair.Value?.ToString());
-            var problems = runtime.Validate(typeName, subclass, values);
-            if (problems.Count > 0)
+            var fieldProblems = runtime.Problems(typeName, subclass, values);
+            var invalid = fieldProblems.Where(problem => problem.Property is null || !problem.Message.EndsWith(" is required.", StringComparison.Ordinal)).ToList();
+            if (invalid.Count > 0)
             {
-                logger.LogWarning("Dropped a record for model {ModelId}: {Problems}", modelId, string.Join(" ", problems));
+                logger.LogWarning("Dropped a record for model {ModelId}: {Problems}", modelId, string.Join(" ", invalid.Select(problem => problem.Message)));
                 continue;
             }
+            var missing = fieldProblems.Where(problem => problem.Property is not null).Select(problem => problem.Property!).ToArray();
             db.Instances.Add(new FormInstance
             {
                 Id = Guid.NewGuid(),
@@ -132,6 +134,8 @@ sealed class InstanceBuilder(IConfiguration configuration, IHttpClientFactory ht
                 Label = Json.Str(item["label"]),
                 ValuesJson = valuesNode.ToJsonString(),
                 SourcesJson = Sources(item["sources"] as JsonObject, readings),
+                NeedsReview = missing.Length > 0,
+                ReviewJson = JsonSerializer.Serialize(missing),
                 Generated = true,
                 CreatedAt = now,
                 UpdatedAt = now

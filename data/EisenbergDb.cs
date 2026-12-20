@@ -29,6 +29,7 @@ public sealed class EisenbergDb(DbContextOptions<EisenbergDb> options) : DbConte
     public DbSet<KafkaOutboxMessage> KafkaOutbox => Set<KafkaOutboxMessage>();
     public DbSet<ProcessedKafkaEvent> ProcessedKafkaEvents => Set<ProcessedKafkaEvent>();
     public DbSet<UsageEvent> UsageEvents => Set<UsageEvent>();
+    public DbSet<FillSession> FillSessions => Set<FillSession>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -70,6 +71,8 @@ public sealed class EisenbergDb(DbContextOptions<EisenbergDb> options) : DbConte
         modelBuilder.Entity<FormInstance>().Property(i => i.ValuesJson).HasColumnType("jsonb");
         modelBuilder.Entity<FormInstance>().Property(i => i.SourcesJson).HasColumnType("jsonb");
         modelBuilder.Entity<FormInstance>().HasIndex(i => new { i.OrganizationId, i.ModelId });
+        modelBuilder.Entity<FormInstance>().Property(i => i.ReviewJson).HasColumnType("jsonb");
+        modelBuilder.Entity<FillSession>().HasIndex(s => new { s.UserId, s.InstanceId }).IsUnique();
         modelBuilder.Entity<FormChangeReport>().HasIndex(r => r.HandledAt);
         // MassTransit's transactional outbox and inbox: InboxState, OutboxMessage, OutboxState.
         modelBuilder.AddInboxStateEntity();

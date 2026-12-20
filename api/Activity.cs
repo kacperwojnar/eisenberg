@@ -85,6 +85,16 @@ static class ActivityEndpoints
             return Results.Json(new { removed = old.Count });
         });
 
+        app.MapGet("/admin/audit.csv", async (HttpContext http, EisenbergDb db) =>
+        {
+            if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var rows = await db.AuditEntries.AsNoTracking().OrderByDescending(entry => entry.At).Take(2000).ToListAsync();
+            var csv = new System.Text.StringBuilder("at,kind,text\n");
+            foreach (var row in rows)
+                csv.Append(row.At.UtcDateTime.ToString("O")).Append(',').Append(Csv(row.Kind)).Append(',').Append(Csv(row.Text)).Append('\n');
+            return Results.Text(csv.ToString(), "text/csv");
+        });
+
         app.MapGet("/admin/usage", async (HttpContext http, EisenbergDb db) =>
         {
             if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -125,4 +135,6 @@ static class ActivityEndpoints
             }));
         });
     }
+
+    private static string Csv(string value) => "\"" + value.Replace("\"", "\"\"") + "\"";
 }

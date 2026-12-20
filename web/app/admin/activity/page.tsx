@@ -74,6 +74,22 @@ export default function ActivityPage() {
             .then((body) => { setNotice(`Removed ${body.removed} record(s) of models that are no longer published.`); return load(); })
             .catch((e: Error) => setError(e.message));
         }}>Remove records of unpublished models</button>
+        {" "}
+        <button type="button" onClick={() => {
+          const token = sessionStorage.getItem("eisenberg-token") || "";
+          fetch("/backend/admin/audit.csv", { headers: token ? { Authorization: `Bearer ${token}` } : {} })
+            .then(async (response) => {
+              if (!response.ok) throw new Error("The audit log could not be downloaded.");
+              const blob = await response.blob();
+              const url = URL.createObjectURL(blob);
+              const link = document.createElement("a");
+              link.href = url;
+              link.download = "audit.csv";
+              link.click();
+              URL.revokeObjectURL(url);
+            })
+            .catch((e: Error) => setError(e.message));
+        }}>Download the audit log</button>
       </p>
       <label className="row">
         Form

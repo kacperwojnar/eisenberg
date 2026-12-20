@@ -209,6 +209,16 @@ static class FormEndpoints
             return stream is null ? Results.NotFound() : Results.Stream(stream, artifact.ContentType);
         });
 
+        app.MapGet("/admin/models/{id:guid}/diff", async (Guid id, Guid against, HttpContext http, EisenbergDb db) =>
+        {
+            if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var model = await db.ModelVersions.AsNoTracking().SingleOrDefaultAsync(m => m.Id == id);
+            var other = await db.ModelVersions.AsNoTracking().SingleOrDefaultAsync(m => m.Id == against);
+            if (model is null || other is null) return Results.NotFound();
+            if (model.FormId != other.FormId) return Results.BadRequest("Both models must belong to the same form.");
+            return Results.Json(ModelDiff.Compare(other.ModelJson, model.ModelJson));
+        });
+
         app.MapGet("/admin/models/{id:guid}", async (Guid id, HttpContext http, EisenbergDb db) =>
         {
             if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);

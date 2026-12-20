@@ -276,6 +276,10 @@ fill.addEventListener("click", async () => {
 
     const entered = outcome.filter((item) => !["not found", "hidden", "not accepted by the page"].includes(item.status));
     if (entered.length > 0) {
+      await call("/fill-sessions", {
+        method: "POST",
+        body: { organizationId: record.organizationId, formId: plan.formId, instanceId: record.id, step: current.number }
+      }).catch(() => null);
       await call("/filled-forms", {
         method: "POST",
         body: {
