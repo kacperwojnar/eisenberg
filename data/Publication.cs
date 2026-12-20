@@ -11,29 +11,41 @@ public sealed record PublishedTo(Guid OrganizationId, Guid FormId, Guid ModelId,
 public static class Publication
 {
     /// <summary>Marks the model published and attaches it to exactly these organizations. Does not save.</summary>
-    public static void Apply(EisenbergDb db, FormDefinition form, FormModelVersion model, IReadOnlyCollection<Guid> organizationIds, DateTimeOffset now)
+    public static void Apply(FormsDb db, FormDefinition form, FormModelVersion model, IReadOnlyCollection<Guid> organizationIds, DateTimeOffset now) =>
+        Apply(db.FormPublications, form, model, organizationIds, now);
+
+    public static void Apply(EisenbergDb db, FormDefinition form, FormModelVersion model, IReadOnlyCollection<Guid> organizationIds, DateTimeOffset now) =>
+        Apply(db.FormPublications, form, model, organizationIds, now);
+
+    private static void Apply(DbSet<FormPublication> publications, FormDefinition form, FormModelVersion model, IReadOnlyCollection<Guid> organizationIds, DateTimeOffset now)
     {
         model.Status = ModelStatus.Published;
         model.PublishedAt ??= now;
         form.PublishedModelId = model.Id;
-        db.FormPublications.RemoveRange(form.Publications);
+        publications.RemoveRange(form.Publications);
         foreach (var organizationId in organizationIds.Distinct())
-            db.FormPublications.Add(new FormPublication { FormId = form.Id, OrganizationId = organizationId });
+            publications.Add(new FormPublication { FormId = form.Id, OrganizationId = organizationId });
     }
 
     /// <summary>The fill freeze a user sees, or null when the form can be filled normally.</summary>
     public static async Task<FormDefinition?> FrozenAsync(EisenbergDb db, Guid formId, CancellationToken cancellationToken = default) =>
         await db.Forms.AsNoTracking().SingleOrDefaultAsync(f => f.Id == formId && f.FillFrozenByProcessId != null, cancellationToken);
 
+    public static Task<List<PublishedTo>> CurrentAsync(FormsDb db, IReadOnlyCollection<Guid> organizationIds, CancellationToken cancellationToken = default) =>
+        CurrentAsync(db.FormPublications, db.Forms, organizationIds, cancellationToken);
+
     /// <summary>
     /// What users of these organizations work with: for every form published to one of them, the model
     /// the form publishes now. Records of any other model are kept but are not shown, edited or filled.
     /// </summary>
-    public static async Task<List<PublishedTo>> CurrentAsync(EisenbergDb db, IReadOnlyCollection<Guid> organizationIds, CancellationToken cancellationToken = default)
+    public static Task<List<PublishedTo>> CurrentAsync(EisenbergDb db, IReadOnlyCollection<Guid> organizationIds, CancellationToken cancellationToken = default) =>
+        CurrentAsync(db.FormPublications, db.Forms, organizationIds, cancellationToken);
+
+    private static async Task<List<PublishedTo>> CurrentAsync(DbSet<FormPublication> publications, DbSet<FormDefinition> forms, IReadOnlyCollection<Guid> organizationIds, CancellationToken cancellationToken)
     {
-        var rows = await db.FormPublications.AsNoTracking()
+        var rows = await publications.AsNoTracking()
             .Where(publication => organizationIds.Contains(publication.OrganizationId))
-            .Join(db.Forms, publication => publication.FormId, form => form.Id, (publication, form) => new
+            .Join(forms, publication => publication.FormId, form => form.Id, (publication, form) => new
             {
                 publication.OrganizationId,
                 FormId = form.Id,

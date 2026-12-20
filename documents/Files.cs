@@ -26,7 +26,7 @@ static class FileEndpoints
 
     public static void MapFiles(this WebApplication app)
     {
-        app.MapGet("/files", async (Guid? organizationId, string? q, HttpContext http, EisenbergDb db) =>
+        app.MapGet("/files", async (Guid? organizationId, string? q, HttpContext http, DocumentsDb db) =>
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -51,7 +51,7 @@ static class FileEndpoints
             }).ToListAsync());
         });
 
-        app.MapGet("/files/{id:guid}/reading", async (Guid id, HttpContext http, EisenbergDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
+        app.MapGet("/files/{id:guid}/reading", async (Guid id, HttpContext http, DocumentsDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -63,7 +63,7 @@ static class FileEndpoints
             return Results.Json(FileReading.Body(file, instances));
         });
 
-        app.MapPost("/files", async (HttpRequest request, HttpContext http, EisenbergDb db, FileStore store, IPublishEndpoint bus, ILogger<FileStore> logger) =>
+        app.MapPost("/files", async (HttpRequest request, HttpContext http, DocumentsDb db, FileStore store, IPublishEndpoint bus, ILogger<FileStore> logger) =>
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -122,7 +122,7 @@ static class FileEndpoints
             return Results.Json(new { file.Id, file.Status });
         });
 
-        app.MapDelete("/files/{id:guid}", async (Guid id, HttpContext http, EisenbergDb db, FileStore store, IPublishEndpoint bus, ILogger<FileStore> logger) =>
+        app.MapDelete("/files/{id:guid}", async (Guid id, HttpContext http, DocumentsDb db, FileStore store, IPublishEndpoint bus, ILogger<FileStore> logger) =>
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -144,8 +144,89 @@ static class FileEndpoints
             }
             return Results.NoContent();
         });
+
+        app.MapGet("/admin/files", async (HttpContext http, DocumentsDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
+        {
+            if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            using var orgsDoc = await Peer.GetAsync(http, httpFactory, Peer.Url(configuration, "IDENTITY_URL", "http://identity:5101"), "/organizations");
+            using var usersDoc = await Peer.GetAsync(http, httpFactory, Peer.Url(configuration, "IDENTITY_URL", "http://identity:5101"), "/users");
+            var orgs = orgsDoc.RootElement.EnumerateArray().ToDictionary(row => row.GetProperty("id").GetGuid(), row => row.GetProperty("name").GetString() ?? "");
+            var users = usersDoc.RootElement.EnumerateArray().ToDictionary(row => row.GetProperty("id").GetGuid(), row => row.GetProperty("email").GetString() ?? "");
+            var files = await db.Files.AsNoTracking().OrderByDescending(f => f.UploadedAt)
+                .Select(f => new { f.Id, f.OrganizationId, f.UploadedByUserId, f.OriginalFileName, f.Status, f.StatusText, f.ContentUnderstandingEnabled, f.UploadedAt, hasReading = f.Reading != null && f.Reading != "" })
+                .ToListAsync();
+            return Results.Json(files.Select(f => new
+            {
+                f.Id,
+                f.OrganizationId,
+                organizationName = orgs.GetValueOrDefault(f.OrganizationId) ?? "",
+                uploadedBy = users.GetValueOrDefault(f.UploadedByUserId) ?? "",
+                f.OriginalFileName,
+                f.Status,
+                f.StatusText,
+                f.ContentUnderstandingEnabled,
+                f.UploadedAt,
+                f.hasReading
+            }));
+        });
+
+        app.MapPut("/files/{id:guid}/content-understanding", async (Guid id, OptionalEnabledBody body, HttpContext http, DocumentsDb db, IPublishEndpoint bus) =>
+        {
+            if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var file = await db.Files.SingleOrDefaultAsync(f => f.Id == id);
+            if (file is null) return Results.NotFound();
+            file.ContentUnderstandingEnabled = body.Enabled;
+            var queued = body.Enabled != false ? await QueueUnreadAsync(db, bus, db.Files.Where(f => f.Id == id)) : 0;
+            await db.SaveChangesAsync();
+            return Results.Json(new { queued });
+        });
+
+        app.MapPost("/admin/files/{id:guid}/read", async (Guid id, HttpContext http, DocumentsDb db, IPublishEndpoint bus) =>
+        {
+            if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var file = await db.Files.SingleOrDefaultAsync(f => f.Id == id);
+            if (file is null) return Results.NotFound();
+            if (file.Status == "processing") return Results.Conflict("The file is being read now.");
+            file.Reading = null;
+            file.Status = "stored";
+            file.StatusText = "Waiting to be read again.";
+            await bus.Publish(new FileUploaded(file.Id));
+            await db.SaveChangesAsync();
+            return Results.NoContent();
+        });
+
+        app.MapPost("/internal/files/requeue", async (Guid? userId, HttpContext http, DocumentsDb db, IPublishEndpoint bus) =>
+        {
+            if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var query = db.Files.AsQueryable();
+            if (userId is Guid id) query = query.Where(f => f.UploadedByUserId == id);
+            var queued = await QueueUnreadAsync(db, bus, query);
+            await db.SaveChangesAsync();
+            return Results.Json(new { queued });
+        });
+
+        app.MapGet("/internal/failed-files", async (HttpContext http, DocumentsDb db) =>
+        {
+            if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var failedFiles = await db.Files.AsNoTracking().Where(f => f.Status == "failed").CountAsync();
+            return Results.Json(new { failedFiles });
+        });
+    }
+
+    private static async Task<int> QueueUnreadAsync(DocumentsDb db, IPublishEndpoint bus, IQueryable<StoredFile> files)
+    {
+        var unread = await files.Where(f => (f.Reading == null || f.Reading == "") && f.Status != "processing").ToListAsync();
+        foreach (var file in unread)
+        {
+            file.Status = "stored";
+            file.StatusText = "Waiting to be read.";
+            await bus.Publish(new FileUploaded(file.Id));
+        }
+        return unread.Count;
     }
 }
+
+sealed record OptionalEnabledBody(bool? Enabled);
 
 static class RecordsLookup
 {

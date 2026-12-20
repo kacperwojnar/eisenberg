@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Eisenberg.Contracts;
 using Eisenberg.Data;
+using Eisenberg.Data.Messaging;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
 
@@ -10,7 +11,7 @@ static class FormEndpoints
 
     public static void MapForms(this WebApplication app)
     {
-        app.MapGet("/admin/forms", async (HttpContext http, EisenbergDb db) =>
+        app.MapGet("/admin/forms", async (HttpContext http, FormsDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
         {
             if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var forms = await db.Forms.Include(f => f.Publications).OrderByDescending(f => f.CreatedAt).ToListAsync();
@@ -19,7 +20,7 @@ static class FormEndpoints
                 .OrderByDescending(r => r.CreatedAt).ToListAsync();
             var published = await db.ModelVersions.Where(m => formIds.Contains(m.FormId) && m.Status == ModelStatus.Published)
                 .Select(m => new { m.Id, m.Number }).ToListAsync();
-            var orgNames = await db.Organizations.ToDictionaryAsync(o => o.Id, o => o.Name);
+            var orgNames = await DirectoryLookup.OrganizationsAsync(http, httpFactory, configuration);
             return Results.Json(forms.Select(f =>
             {
                 var last = runs.FirstOrDefault(r => r.FormId == f.Id);
@@ -39,7 +40,7 @@ static class FormEndpoints
             }));
         });
 
-        app.MapPost("/admin/forms", async (FormBody body, HttpContext http, EisenbergDb db, IPublishEndpoint bus) =>
+        app.MapPost("/admin/forms", async (FormBody body, HttpContext http, FormsDb db, IPublishEndpoint bus) =>
         {
             if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             if (!Uri.TryCreate(body.Address?.Trim(), UriKind.Absolute, out var address) || address.Scheme is not ("http" or "https"))
@@ -62,7 +63,7 @@ static class FormEndpoints
             return Results.Json(new { form.Id, runId = run.Id });
         });
 
-        app.MapGet("/admin/forms/{id:guid}", async (Guid id, HttpContext http, EisenbergDb db) =>
+        app.MapGet("/admin/forms/{id:guid}", async (Guid id, HttpContext http, FormsDb db) =>
         {
             if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var form = await db.Forms.Include(f => f.Publications).SingleOrDefaultAsync(f => f.Id == id);
@@ -88,7 +89,7 @@ static class FormEndpoints
             });
         });
 
-        app.MapPut("/admin/forms/{id:guid}", async (Guid id, DescriptionBody body, HttpContext http, EisenbergDb db) =>
+        app.MapPut("/admin/forms/{id:guid}", async (Guid id, DescriptionBody body, HttpContext http, FormsDb db) =>
         {
             if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var form = await db.Forms.SingleOrDefaultAsync(f => f.Id == id);
@@ -101,7 +102,7 @@ static class FormEndpoints
             return Results.NoContent();
         });
 
-        app.MapPost("/admin/forms/{id:guid}/archive", async (Guid id, HttpContext http, EisenbergDb db, IPublishEndpoint bus) =>
+        app.MapPost("/admin/forms/{id:guid}/archive", async (Guid id, HttpContext http, FormsDb db, IPublishEndpoint bus) =>
         {
             if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var form = await db.Forms.SingleOrDefaultAsync(f => f.Id == id);
@@ -120,7 +121,7 @@ static class FormEndpoints
             return Results.Accepted();
         });
 
-        app.MapPost("/admin/forms/{id:guid}/runs", async (Guid id, HttpContext http, EisenbergDb db, IPublishEndpoint bus) =>
+        app.MapPost("/admin/forms/{id:guid}/runs", async (Guid id, HttpContext http, FormsDb db, IPublishEndpoint bus) =>
         {
             if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var form = await db.Forms.SingleOrDefaultAsync(f => f.Id == id);
@@ -140,13 +141,13 @@ static class FormEndpoints
             return Results.Json(new { runId = run.Id });
         });
 
-        app.MapGet("/admin/form-changes", async (HttpContext http, EisenbergDb db) =>
+        app.MapGet("/admin/form-changes", async (HttpContext http, FormsDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
         {
             if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var rows = await db.FormChangeReports.OrderByDescending(item => item.CreatedAt).ToListAsync();
             var forms = await db.Forms.ToDictionaryAsync(form => form.Id, form => form.Address);
-            var users = await db.Users.ToDictionaryAsync(user => user.Id, user => user.Email);
-            var orgs = await db.Organizations.ToDictionaryAsync(org => org.Id, org => org.Name);
+            var users = await DirectoryLookup.UsersAsync(http, httpFactory, configuration);
+            var orgs = await DirectoryLookup.OrganizationsAsync(http, httpFactory, configuration);
             return Results.Json(rows.Select(item => new
             {
                 item.Id,
@@ -161,7 +162,7 @@ static class FormEndpoints
             }));
         });
 
-        app.MapGet("/admin/runs/{id:guid}", async (Guid id, HttpContext http, EisenbergDb db) =>
+        app.MapGet("/admin/runs/{id:guid}", async (Guid id, HttpContext http, FormsDb db) =>
         {
             if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var run = await db.InterpretationRuns.SingleOrDefaultAsync(r => r.Id == id);
@@ -189,7 +190,7 @@ static class FormEndpoints
             });
         });
 
-        app.MapPost("/admin/runs/{id:guid}/signed-in", async (Guid id, HttpContext http, EisenbergDb db) =>
+        app.MapPost("/admin/runs/{id:guid}/signed-in", async (Guid id, HttpContext http, FormsDb db) =>
         {
             if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var run = await db.InterpretationRuns.SingleOrDefaultAsync(r => r.Id == id);
@@ -200,7 +201,7 @@ static class FormEndpoints
             return Results.NoContent();
         });
 
-        app.MapGet("/admin/artifacts/{id:guid}", async (Guid id, HttpContext http, EisenbergDb db, FileStore store, CancellationToken cancellationToken) =>
+        app.MapGet("/admin/artifacts/{id:guid}", async (Guid id, HttpContext http, FormsDb db, FileStore store, CancellationToken cancellationToken) =>
         {
             if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var artifact = await db.RunArtifacts.AsNoTracking().SingleOrDefaultAsync(a => a.Id == id, cancellationToken);
@@ -209,7 +210,7 @@ static class FormEndpoints
             return stream is null ? Results.NotFound() : Results.Stream(stream, artifact.ContentType);
         });
 
-        app.MapGet("/admin/models/{id:guid}/diff", async (Guid id, Guid against, HttpContext http, EisenbergDb db) =>
+        app.MapGet("/admin/models/{id:guid}/diff", async (Guid id, Guid against, HttpContext http, FormsDb db) =>
         {
             if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var model = await db.ModelVersions.AsNoTracking().SingleOrDefaultAsync(m => m.Id == id);
@@ -219,7 +220,7 @@ static class FormEndpoints
             return Results.Json(ModelDiff.Compare(other.ModelJson, model.ModelJson));
         });
 
-        app.MapGet("/admin/models/{id:guid}", async (Guid id, HttpContext http, EisenbergDb db) =>
+        app.MapGet("/admin/models/{id:guid}", async (Guid id, HttpContext http, FormsDb db) =>
         {
             if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var model = await db.ModelVersions.SingleOrDefaultAsync(m => m.Id == id);
@@ -246,7 +247,7 @@ static class FormEndpoints
             });
         });
 
-        app.MapPut("/admin/models/{id:guid}", async (Guid id, ModelBody body, HttpContext http, EisenbergDb db) =>
+        app.MapPut("/admin/models/{id:guid}", async (Guid id, ModelBody body, HttpContext http, FormsDb db) =>
         {
             if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var model = await db.ModelVersions.SingleOrDefaultAsync(m => m.Id == id);
@@ -262,15 +263,15 @@ static class FormEndpoints
             return Results.NoContent();
         });
 
-        app.MapPost("/admin/models/{id:guid}/publish", async (Guid id, PublishBody body, HttpContext http, EisenbergDb db, IPublishEndpoint bus) =>
+        app.MapPost("/admin/models/{id:guid}/publish", async (Guid id, PublishBody body, HttpContext http, FormsDb db, IPublishEndpoint bus, IHttpClientFactory httpFactory, IConfiguration configuration) =>
         {
             if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var model = await db.ModelVersions.SingleOrDefaultAsync(m => m.Id == id);
             if (model is null) return Results.NotFound();
             var organizationIds = (body.OrganizationIds ?? []).Distinct().ToArray();
             if (organizationIds.Length == 0) return Results.BadRequest("Choose at least one organization.");
-            var known = await db.Organizations.CountAsync(o => organizationIds.Contains(o.Id));
-            if (known != organizationIds.Length) return Results.BadRequest("An organization does not exist.");
+            var known = await DirectoryLookup.OrganizationsAsync(http, httpFactory, configuration);
+            if (organizationIds.Any(organizationId => !known.ContainsKey(organizationId))) return Results.BadRequest("An organization does not exist.");
             var form = await db.Forms.Include(f => f.Publications).SingleAsync(f => f.Id == model.FormId);
             if (form.ArchivedAt is not null)
                 return Results.Conflict("This form is archived.");
@@ -283,6 +284,118 @@ static class FormEndpoints
                 await bus.Publish(request);
             await db.SaveChangesAsync();
             return Results.NoContent();
+        });
+
+        app.MapGet("/internal/publications", async (HttpContext http, FormsDb db) =>
+        {
+            var user = Auth.Current(http);
+            var organizationIds = user.Role == "admin"
+                ? await db.FormPublications.Select(p => p.OrganizationId).Distinct().ToArrayAsync()
+                : user.Memberships.Select(m => m.OrganizationId).ToArray();
+            return Results.Json(await Publication.CurrentAsync(db, organizationIds));
+        });
+
+        app.MapGet("/internal/models", async (string? ids, HttpContext http, FormsDb db) =>
+        {
+            var modelIds = (ids ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(Guid.Parse).ToArray();
+            var versions = await db.ModelVersions.AsNoTracking().Where(model => modelIds.Contains(model.Id)).ToListAsync();
+            var lists = await db.ChoiceLists.AsNoTracking().Where(list => modelIds.Contains(list.ModelId)).ToListAsync();
+            return Results.Json(versions.Select(version => new
+            {
+                version.Id,
+                version.ModelJson,
+                lists = lists.Where(list => list.ModelId == version.Id).Select(list => new { list.Id, list.IsComplete, list.ChoicesJson })
+            }));
+        });
+
+        app.MapGet("/internal/published-model-ids", async (HttpContext http, FormsDb db) =>
+        {
+            if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var published = await db.Forms.Where(f => f.PublishedModelId != null && f.ArchivedAt == null).Select(f => f.PublishedModelId!.Value).ToListAsync();
+            return Results.Json(published);
+        });
+
+        app.MapGet("/internal/form-addresses", async (HttpContext http, FormsDb db) =>
+        {
+            if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            return Results.Json(await db.Forms.ToDictionaryAsync(form => form.Id, form => form.Address));
+        });
+
+        app.MapPost("/internal/form-changes", async (FormChangeBody body, HttpContext http, FormsDb db) =>
+        {
+            var user = Auth.Current(http);
+            if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
+            if (!Access.CanFill(user, body.OrganizationId))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var text = body.Text?.Trim() ?? "";
+            if (text.Length == 0) return Results.BadRequest("Text is required.");
+            if (await db.FormChangeReports.AnyAsync(item => item.FormId == body.FormId && item.OrganizationId == body.OrganizationId && item.HandledAt == null))
+                return Results.Json(new { duplicate = true });
+            db.FormChangeReports.Add(new FormChangeReport
+            {
+                Id = Guid.NewGuid(),
+                OrganizationId = body.OrganizationId,
+                UserId = user.Id,
+                FormId = body.FormId,
+                CreatedAt = DateTimeOffset.UtcNow,
+                Text = text.Length > 8000 ? text[..8000] : text
+            });
+            await db.SaveChangesAsync();
+            return Results.Json(new { duplicate = false });
+        });
+
+        app.MapGet("/internal/attention", async (HttpContext http, FormsDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
+        {
+            if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var forms = await db.Forms.AsNoTracking().ToDictionaryAsync(form => form.Id);
+            var orgs = await DirectoryLookup.OrganizationsAsync(http, httpFactory, configuration);
+            var users = await DirectoryLookup.UsersAsync(http, httpFactory, configuration);
+            var waiting = (await db.InterpretationRuns.AsNoTracking().Where(run => run.Status == RunStatus.WaitingForSignIn).OrderByDescending(run => run.CreatedAt).ToListAsync())
+                .Select(run => new
+                {
+                    formId = run.FormId,
+                    address = forms.GetValueOrDefault(run.FormId)?.Address ?? "",
+                    runId = run.Id,
+                    liveViewUrl = run.LiveViewUrl,
+                    statusText = run.StatusText
+                });
+            var runs = await db.InterpretationRuns.AsNoTracking()
+                .OrderByDescending(run => run.CreatedAt)
+                .Select(run => new { run.Id, run.FormId, run.Status, run.StatusText, run.CreatedAt })
+                .ToListAsync();
+            var failed = runs.GroupBy(run => run.FormId).Select(group => group.First())
+                .Where(run => run.Status == RunStatus.Failed)
+                .Select(run => new
+                {
+                    formId = run.FormId,
+                    address = forms.GetValueOrDefault(run.FormId)?.Address ?? "",
+                    runId = run.Id,
+                    run.Status,
+                    run.StatusText
+                });
+            var changes = (await db.FormChangeReports.AsNoTracking().Where(item => item.HandledAt == null).OrderByDescending(item => item.CreatedAt).ToListAsync())
+                .Select(item => new
+                {
+                    item.Id,
+                    item.FormId,
+                    address = forms.GetValueOrDefault(item.FormId)?.Address ?? "",
+                    organizationName = orgs.GetValueOrDefault(item.OrganizationId) ?? "",
+                    userEmail = users.GetValueOrDefault(item.UserId) ?? "",
+                    item.CreatedAt,
+                    item.Text
+                });
+            var active = ReinterpretationStateMachine.ActiveStates;
+            var processes = (await db.Reinterpretations.AsNoTracking().Where(p => active.Contains(p.CurrentState)).OrderByDescending(p => p.CreatedAt).ToListAsync())
+                .Select(p => new
+                {
+                    id = p.CorrelationId,
+                    p.FormId,
+                    address = forms.GetValueOrDefault(p.FormId)?.Address ?? "",
+                    state = p.CurrentState,
+                    freezeMode = p.FreezeMode,
+                    p.CreatedAt
+                });
+            return Results.Json(new { waiting, failed, formChanges = changes, processes });
         });
     }
 
@@ -338,3 +451,19 @@ sealed record FormBody(string? Address, string? Description);
 sealed record DescriptionBody(string? Description);
 sealed record ModelBody(JsonElement Model);
 sealed record PublishBody(Guid[]? OrganizationIds);
+sealed record FormChangeBody(Guid OrganizationId, Guid FormId, string? Text);
+
+static class DirectoryLookup
+{
+    public static async Task<Dictionary<Guid, string>> OrganizationsAsync(HttpContext http, IHttpClientFactory httpFactory, IConfiguration configuration)
+    {
+        using var document = await Peer.GetAsync(http, httpFactory, Peer.Url(configuration, "IDENTITY_URL", "http://identity:5101"), "/organizations");
+        return document.RootElement.EnumerateArray().ToDictionary(row => row.GetProperty("id").GetGuid(), row => row.GetProperty("name").GetString() ?? "");
+    }
+
+    public static async Task<Dictionary<Guid, string>> UsersAsync(HttpContext http, IHttpClientFactory httpFactory, IConfiguration configuration)
+    {
+        using var document = await Peer.GetAsync(http, httpFactory, Peer.Url(configuration, "IDENTITY_URL", "http://identity:5101"), "/users");
+        return document.RootElement.EnumerateArray().ToDictionary(row => row.GetProperty("id").GetGuid(), row => row.GetProperty("email").GetString() ?? "");
+    }
+}

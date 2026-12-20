@@ -39,7 +39,7 @@ public static class Auth
         AppUser? user;
         if (directory)
         {
-            var db = context.RequestServices.GetRequiredService<EisenbergDb>();
+            var db = context.RequestServices.GetRequiredService<IdentityDb>();
             var email = await EntraTokens.EmailAsync(header["Bearer ".Length..].Trim(), config["ENTRA_TENANT_ID"]!, config["ENTRA_API_CLIENT_ID"]!, context.RequestAborted);
             if (email is null)
             {

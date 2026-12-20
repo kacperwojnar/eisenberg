@@ -103,6 +103,7 @@ services:
       ASPNETCORE_URLS: http://+:5101
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
       IDENTITY_DATABASE_URL: ${IDENTITY_DATABASE_URL:-}
+      DOCUMENTS_URL: http://documents:5102
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
       KAFKA_BOOTSTRAP: kafka:9092
       ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:?Set ENTRA_TENANT_ID}
@@ -162,6 +163,7 @@ services:
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
       RECORDS_DATABASE_URL: ${RECORDS_DATABASE_URL:-}
       IDENTITY_URL: http://identity:5101
+      FORMS_URL: http://forms:5105
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
       KAFKA_BOOTSTRAP: kafka:9092
       ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:?Set ENTRA_TENANT_ID}
@@ -170,6 +172,8 @@ services:
       APPLICATIONINSIGHTS_CONNECTION_STRING: ${APPLICATIONINSIGHTS_CONNECTION_STRING:?Set APPLICATIONINSIGHTS_CONNECTION_STRING}
     depends_on:
       identity:
+        condition: service_started
+      forms:
         condition: service_started
       rabbitmq:
         condition: service_healthy
@@ -191,6 +195,8 @@ services:
       FILL_DATABASE_URL: ${FILL_DATABASE_URL:-}
       IDENTITY_URL: http://identity:5101
       RECORDS_URL: http://records:5103
+      FORMS_URL: http://forms:5105
+      ACTIVITY_URL: http://activity:5106
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
       KAFKA_BOOTSTRAP: kafka:9092
       FOUNDRY_ENDPOINT: ${FOUNDRY_ENDPOINT:?Set FOUNDRY_ENDPOINT}
@@ -256,6 +262,8 @@ services:
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
       ACTIVITY_DATABASE_URL: ${ACTIVITY_DATABASE_URL:-}
       IDENTITY_URL: http://identity:5101
+      FORMS_URL: http://forms:5105
+      DOCUMENTS_URL: http://documents:5102
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
       KAFKA_BOOTSTRAP: kafka:9092
       ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:?Set ENTRA_TENANT_ID}

@@ -91,6 +91,8 @@ spec:
           env:
             - name: ASPNETCORE_URLS
               value: http://+:5101
+            - name: DOCUMENTS_URL
+              value: http://documents:5102
           envFrom:
             - secretRef:
                 name: eisenberg
@@ -179,6 +181,8 @@ spec:
               value: http://+:5103
             - name: IDENTITY_URL
               value: http://identity:5101
+            - name: FORMS_URL
+              value: http://forms:5105
           envFrom:
             - secretRef:
                 name: eisenberg
@@ -224,6 +228,10 @@ spec:
               value: http://identity:5101
             - name: RECORDS_URL
               value: http://records:5103
+            - name: FORMS_URL
+              value: http://forms:5105
+            - name: ACTIVITY_URL
+              value: http://activity:5106
           envFrom:
             - secretRef:
                 name: eisenberg
@@ -310,6 +318,10 @@ spec:
               value: http://+:5106
             - name: IDENTITY_URL
               value: http://identity:5101
+            - name: FORMS_URL
+              value: http://forms:5105
+            - name: DOCUMENTS_URL
+              value: http://documents:5102
           envFrom:
             - secretRef:
                 name: eisenberg

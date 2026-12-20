@@ -9,7 +9,7 @@ static class DirectoryEndpoints
     public static void MapDirectory(this WebApplication app)
     {
         // An admin sees every organization. A user sees only the organizations they belong to.
-        app.MapGet("/organizations", async (HttpContext http, EisenbergDb db) =>
+        app.MapGet("/organizations", async (HttpContext http, IdentityDb db) =>
         {
             var query = db.Organizations.AsNoTracking();
             if (!Auth.IsAdmin(http))
@@ -20,7 +20,7 @@ static class DirectoryEndpoints
             return Results.Json(await query.OrderBy(o => o.Name).Select(o => new { o.Id, o.Name, o.SettingsText, o.RequiredPropertiesJson }).ToListAsync());
         });
 
-        app.MapPost("/organizations", async (NameBody body, HttpContext http, EisenbergDb db) =>
+        app.MapPost("/organizations", async (NameBody body, HttpContext http, IdentityDb db) =>
         {
             if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var name = body.Name?.Trim() ?? "";
@@ -34,7 +34,7 @@ static class DirectoryEndpoints
             return Results.Json(new { organization.Id, organization.Name });
         });
 
-        app.MapPut("/organizations/{id:guid}", async (Guid id, NameBody body, HttpContext http, EisenbergDb db) =>
+        app.MapPut("/organizations/{id:guid}", async (Guid id, NameBody body, HttpContext http, IdentityDb db) =>
         {
             if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var organization = await db.Organizations.SingleOrDefaultAsync(o => o.Id == id);
@@ -49,7 +49,7 @@ static class DirectoryEndpoints
             return Results.NoContent();
         });
 
-        app.MapPut("/organizations/{id:guid}/settings", async (Guid id, TextBody body, HttpContext http, EisenbergDb db) =>
+        app.MapPut("/organizations/{id:guid}/settings", async (Guid id, TextBody body, HttpContext http, IdentityDb db) =>
         {
             if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var organization = await db.Organizations.SingleOrDefaultAsync(o => o.Id == id);
@@ -63,7 +63,7 @@ static class DirectoryEndpoints
             return Results.NoContent();
         });
 
-        app.MapPut("/organizations/{id:guid}/required-properties", async (Guid id, RequiredPropertiesBody body, HttpContext http, EisenbergDb db) =>
+        app.MapPut("/organizations/{id:guid}/required-properties", async (Guid id, RequiredPropertiesBody body, HttpContext http, IdentityDb db) =>
         {
             if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var organization = await db.Organizations.SingleOrDefaultAsync(o => o.Id == id);
@@ -74,7 +74,7 @@ static class DirectoryEndpoints
             return Results.NoContent();
         });
 
-        app.MapGet("/users", async (HttpContext http, EisenbergDb db) =>
+        app.MapGet("/users", async (HttpContext http, IdentityDb db) =>
         {
             if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var users = await db.Users.AsNoTracking().Include(u => u.Memberships).OrderBy(u => u.Email).ToListAsync();
@@ -90,7 +90,7 @@ static class DirectoryEndpoints
             }));
         });
 
-        app.MapPost("/users", async (CreateUserBody body, HttpContext http, EisenbergDb db) =>
+        app.MapPost("/users", async (CreateUserBody body, HttpContext http, IdentityDb db) =>
         {
             if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var email = Auth.NormalizeEmail(body.Email);
@@ -116,7 +116,7 @@ static class DirectoryEndpoints
             return Results.Json(new { user.Id, user.Email, user.Role });
         });
 
-        app.MapPost("/users/{id:guid}/organizations", async (Guid id, OrganizationIdBody body, HttpContext http, EisenbergDb db) =>
+        app.MapPost("/users/{id:guid}/organizations", async (Guid id, OrganizationIdBody body, HttpContext http, IdentityDb db) =>
         {
             if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             if (!await db.Users.AnyAsync(u => u.Id == id)) return Results.NotFound("The user does not exist.");
@@ -128,7 +128,7 @@ static class DirectoryEndpoints
             return Results.NoContent();
         });
 
-        app.MapDelete("/users/{id:guid}/organizations/{organizationId:guid}", async (Guid id, Guid organizationId, HttpContext http, EisenbergDb db) =>
+        app.MapDelete("/users/{id:guid}/organizations/{organizationId:guid}", async (Guid id, Guid organizationId, HttpContext http, IdentityDb db) =>
         {
             if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var membership = await db.Memberships.SingleOrDefaultAsync(m => m.UserId == id && m.OrganizationId == organizationId);
@@ -138,7 +138,7 @@ static class DirectoryEndpoints
             return Results.NoContent();
         });
 
-        app.MapPut("/users/{id:guid}/organizations/{organizationId:guid}", async (Guid id, Guid organizationId, AccessBody body, HttpContext http, EisenbergDb db) =>
+        app.MapPut("/users/{id:guid}/organizations/{organizationId:guid}", async (Guid id, Guid organizationId, AccessBody body, HttpContext http, IdentityDb db) =>
         {
             if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var membership = await db.Memberships.SingleOrDefaultAsync(m => m.UserId == id && m.OrganizationId == organizationId);
@@ -150,7 +150,7 @@ static class DirectoryEndpoints
             return Results.NoContent();
         });
 
-        app.MapPut("/users/{id:guid}/disabled", async (Guid id, DisabledBody body, HttpContext http, EisenbergDb db) =>
+        app.MapPut("/users/{id:guid}/disabled", async (Guid id, DisabledBody body, HttpContext http, IdentityDb db) =>
         {
             if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var user = await db.Users.SingleOrDefaultAsync(u => u.Id == id);
@@ -164,7 +164,7 @@ static class DirectoryEndpoints
             return Results.NoContent();
         });
 
-        app.MapGet("/admin/mismatches", async (HttpContext http, EisenbergDb db) =>
+        app.MapGet("/admin/mismatches", async (HttpContext http, IdentityDb db) =>
         {
             if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var rows = await db.SettingsMismatches.AsNoTracking().OrderByDescending(m => m.CreatedAt).Take(500).ToListAsync();
@@ -182,7 +182,7 @@ static class DirectoryEndpoints
             }));
         });
 
-        app.MapPost("/settings-mismatches", async (MismatchBody body, HttpContext http, EisenbergDb db) =>
+        app.MapPost("/settings-mismatches", async (MismatchBody body, HttpContext http, IdentityDb db) =>
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -203,7 +203,7 @@ static class DirectoryEndpoints
             return Results.NoContent();
         });
 
-        app.MapGet("/content-understanding", async (HttpContext http, EisenbergDb db) =>
+        app.MapGet("/content-understanding", async (HttpContext http, IdentityDb db) =>
         {
             if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var global = await db.GlobalContentUnderstanding.SingleAsync();
@@ -211,88 +211,35 @@ static class DirectoryEndpoints
         });
 
         // Changing a switch reads again every file it may now allow. A file that already has a reading keeps it.
-        app.MapPut("/content-understanding", async (EnabledBody body, HttpContext http, EisenbergDb db, IPublishEndpoint bus) =>
+        app.MapPut("/content-understanding", async (EnabledBody body, HttpContext http, IdentityDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
         {
             if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var global = await db.GlobalContentUnderstanding.SingleAsync();
             var changed = global.Enabled != body.Enabled;
             global.Enabled = body.Enabled;
-            var queued = changed && body.Enabled ? await QueueUnreadAsync(db, bus, db.Files) : 0;
             await db.SaveChangesAsync();
+            var queued = changed && body.Enabled ? await RequeueAsync(http, httpFactory, configuration, "/internal/files/requeue") : 0;
             return Results.Json(new { queued });
         });
 
-        app.MapPut("/users/{id:guid}/content-understanding", async (Guid id, OptionalEnabledBody body, HttpContext http, EisenbergDb db, IPublishEndpoint bus) =>
+        app.MapPut("/users/{id:guid}/content-understanding", async (Guid id, OptionalEnabledBody body, HttpContext http, IdentityDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
         {
             if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var user = await db.Users.SingleOrDefaultAsync(u => u.Id == id);
             if (user is null) return Results.NotFound();
             user.ContentUnderstandingEnabled = body.Enabled;
-            var queued = body.Enabled != false ? await QueueUnreadAsync(db, bus, db.Files.Where(f => f.UploadedByUserId == id)) : 0;
             await db.SaveChangesAsync();
+            var queued = body.Enabled != false ? await RequeueAsync(http, httpFactory, configuration, $"/internal/files/requeue?userId={id}") : 0;
             return Results.Json(new { queued });
-        });
-
-        app.MapGet("/admin/files", async (HttpContext http, EisenbergDb db) =>
-        {
-            if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-            var orgs = await db.Organizations.ToDictionaryAsync(o => o.Id, o => o.Name);
-            var users = await db.Users.ToDictionaryAsync(u => u.Id, u => u.Email);
-            var files = await db.Files.AsNoTracking().OrderByDescending(f => f.UploadedAt)
-                .Select(f => new { f.Id, f.OrganizationId, f.UploadedByUserId, f.OriginalFileName, f.Status, f.StatusText, f.ContentUnderstandingEnabled, f.UploadedAt, hasReading = f.Reading != null && f.Reading != "" })
-                .ToListAsync();
-            return Results.Json(files.Select(f => new
-            {
-                f.Id,
-                f.OrganizationId,
-                organizationName = orgs.GetValueOrDefault(f.OrganizationId) ?? "",
-                uploadedBy = users.GetValueOrDefault(f.UploadedByUserId) ?? "",
-                f.OriginalFileName,
-                f.Status,
-                f.StatusText,
-                f.ContentUnderstandingEnabled,
-                f.UploadedAt,
-                f.hasReading
-            }));
-        });
-
-        app.MapPut("/files/{id:guid}/content-understanding", async (Guid id, OptionalEnabledBody body, HttpContext http, EisenbergDb db, IPublishEndpoint bus) =>
-        {
-            if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-            var file = await db.Files.SingleOrDefaultAsync(f => f.Id == id);
-            if (file is null) return Results.NotFound();
-            file.ContentUnderstandingEnabled = body.Enabled;
-            var queued = body.Enabled != false ? await QueueUnreadAsync(db, bus, db.Files.Where(f => f.Id == id)) : 0;
-            await db.SaveChangesAsync();
-            return Results.Json(new { queued });
-        });
-
-        // Drops the stored reading and reads the file again, for example after every retry of a read failed.
-        app.MapPost("/admin/files/{id:guid}/read", async (Guid id, HttpContext http, EisenbergDb db, IPublishEndpoint bus) =>
-        {
-            if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-            var file = await db.Files.SingleOrDefaultAsync(f => f.Id == id);
-            if (file is null) return Results.NotFound();
-            if (file.Status == "processing") return Results.Conflict("The file is being read now.");
-            file.Reading = null;
-            file.Status = "stored";
-            file.StatusText = "Waiting to be read again.";
-            await bus.Publish(new FileUploaded(file.Id));
-            await db.SaveChangesAsync();
-            return Results.NoContent();
         });
     }
 
-    private static async Task<int> QueueUnreadAsync(EisenbergDb db, IPublishEndpoint bus, IQueryable<StoredFile> files)
+    private static async Task<int> RequeueAsync(HttpContext http, IHttpClientFactory httpFactory, IConfiguration configuration, string path)
     {
-        var unread = await files.Where(f => (f.Reading == null || f.Reading == "") && f.Status != "processing").ToListAsync();
-        foreach (var file in unread)
-        {
-            file.Status = "stored";
-            file.StatusText = "Waiting to be read.";
-            await bus.Publish(new FileUploaded(file.Id));
-        }
-        return unread.Count;
+        using var response = await Peer.SendAsync(http, httpFactory, HttpMethod.Post, Peer.Url(configuration, "DOCUMENTS_URL", "http://documents:5102"), path, null);
+        response.EnsureSuccessStatusCode();
+        using var document = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync(http.RequestAborted));
+        return document.RootElement.GetProperty("queued").GetInt32();
     }
 }
 
