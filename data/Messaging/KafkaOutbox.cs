@@ -14,6 +14,8 @@ public sealed class KafkaOutboxMessage
     public string PayloadJson { get; set; } = "{}";
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? PublishedAt { get; set; }
+    public string? CorrelationId { get; set; }
+    public string? TraceParent { get; set; }
 }
 
 /// <summary>An event this process has already handled. Kafka delivers at least once.</summary>
@@ -34,12 +36,14 @@ public static class KafkaOutbox
             Key = key,
             Type = type,
             PayloadJson = JsonSerializer.Serialize(payload),
-            CreatedAt = DateTimeOffset.UtcNow
+            CreatedAt = DateTimeOffset.UtcNow,
+            CorrelationId = TraceScope.CorrelationId,
+            TraceParent = TraceScope.TraceParent
         };
         db.Set<KafkaOutboxMessage>().Add(row);
         return row;
     }
 
     public static DomainEvent ToEvent(KafkaOutboxMessage row) =>
-        new(row.Id, row.Type, row.Key, row.PayloadJson, row.CreatedAt);
+        new(row.Id, row.Type, row.Key, row.PayloadJson, row.CreatedAt, row.CorrelationId, row.TraceParent);
 }

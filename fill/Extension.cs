@@ -268,14 +268,7 @@ static class RecordsLookup
 
     private static async Task<HttpResponseMessage> Send(HttpContext http, IHttpClientFactory httpFactory, IConfiguration configuration, string path)
     {
-        var records = (configuration["RECORDS_URL"] ?? "http://records:5103").TrimEnd('/');
-        var client = httpFactory.CreateClient();
-        using var request = new HttpRequestMessage(HttpMethod.Get, records + path);
-        request.Headers.TryAddWithoutValidation("Authorization", http.Request.Headers.Authorization.ToString());
-        var correlation = http.Request.Headers["X-Correlation-Id"].ToString();
-        if (!string.IsNullOrWhiteSpace(correlation))
-            request.Headers.TryAddWithoutValidation("X-Correlation-Id", correlation);
-        return await client.SendAsync(request, http.RequestAborted);
+        return await Peer.SendAsync(http, httpFactory, HttpMethod.Get, Peer.Url(configuration, "RECORDS_URL", "http://records:5103"), path, null);
     }
 }
 

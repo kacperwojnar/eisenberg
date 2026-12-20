@@ -40,6 +40,9 @@ spec:
               value: http://forms:5105
             - name: ACTIVITY_URL
               value: http://activity:5106
+          envFrom:
+            - secretRef:
+                name: eisenberg
           readinessProbe:
             httpGet:
               path: /health
