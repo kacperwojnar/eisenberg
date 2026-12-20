@@ -240,6 +240,12 @@ namespace Eisenberg.Data.Migrations
                     b.Property<string>("FillFrozenMode")
                         .HasColumnType("text");
 
+                    b.Property<DateTimeOffset?>("PageCheckedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("PageFingerprint")
+                        .HasColumnType("text");
+
                     b.Property<Guid?>("PublishedModelId")
                         .HasColumnType("uuid");
 
@@ -461,6 +467,15 @@ namespace Eisenberg.Data.Migrations
 
                     b.Property<Guid>("OrganizationId")
                         .HasColumnType("uuid");
+
+                    b.Property<bool>("CanEdit")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("CanFill")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("CanUpload")
+                        .HasColumnType("boolean");
 
                     b.HasKey("UserId", "OrganizationId");
 

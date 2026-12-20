@@ -10,6 +10,7 @@ builder.Configuration.AddEnvironmentVariables();
 RequiredSettings.Check(builder.Configuration, "The API",
     "DATABASE_URL", "RABBITMQ_URL", "KAFKA_BOOTSTRAP", "BLOB_CONNECTION_STRING",
     "FOUNDRY_ENDPOINT", "FOUNDRY_API_KEY",
+    "QDRANT_URL", "QDRANT_API_KEY",
     "ENTRA_TENANT_ID", "ENTRA_API_CLIENT_ID", "ADMIN_EMAILS",
     "WEB_ORIGIN", "APPLICATIONINSIGHTS_CONNECTION_STRING");
 
@@ -20,6 +21,8 @@ builder.Services.AddSingleton<FileStore>();
 // The API only publishes. Every publish goes through the EF outbox and commits with the request's save.
 builder.Services.AddEisenbergBus(builder.Configuration);
 builder.Services.AddHttpClient<FoundryChatClient>(client => client.Timeout = TimeSpan.FromMinutes(2));
+builder.Services.AddHttpClient();
+builder.Services.AddSingleton<DocumentLookup>();
 var webOrigin = builder.Configuration["WEB_ORIGIN"]!.Trim().TrimEnd('/');
 builder.Services.AddCors(options =>
 {
@@ -54,6 +57,14 @@ app.UseExceptionHandler(errors => errors.Run(async context =>
     });
 }));
 app.UseCors();
+app.Use(async (context, next) =>
+{
+    var correlation = context.Request.Headers["X-Correlation-Id"].ToString();
+    if (string.IsNullOrWhiteSpace(correlation)) correlation = Guid.NewGuid().ToString("N");
+    context.Response.Headers["X-Correlation-Id"] = correlation;
+    using (context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("Eisenberg.Api").BeginScope(new Dictionary<string, object> { ["CorrelationId"] = correlation }))
+        await next();
+});
 await Seed.EnsureAsync(app.Services, app.Configuration);
 
 app.UseEisenbergAuth();
@@ -77,7 +88,8 @@ app.MapGet("/me", (HttpContext http) =>
         user.Id,
         user.Email,
         user.Role,
-        organizationIds = user.Memberships.Select(m => m.OrganizationId)
+        organizationIds = user.Memberships.Select(m => m.OrganizationId),
+        memberships = user.Memberships.Select(m => new { m.OrganizationId, m.CanUpload, m.CanEdit, m.CanFill })
     });
 });
 

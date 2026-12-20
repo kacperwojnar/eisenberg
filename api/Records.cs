@@ -88,7 +88,7 @@ static class RecordEndpoints
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
             var instance = await db.Instances.SingleOrDefaultAsync(item => item.Id == id);
             if (instance is null) return Results.NotFound();
-            if (!user.Memberships.Any(membership => membership.OrganizationId == instance.OrganizationId))
+            if (!Access.CanEdit(user, instance.OrganizationId))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             if (await CurrentAsync(db, instance.OrganizationId, instance.ModelId) is null)
                 return Results.Conflict(Publication.RetiredText);
@@ -111,7 +111,7 @@ static class RecordEndpoints
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
-            if (!user.Memberships.Any(membership => membership.OrganizationId == body.OrganizationId))
+            if (!Access.CanEdit(user, body.OrganizationId))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             if (await CurrentAsync(db, body.OrganizationId, body.ModelId) is null)
                 return Results.BadRequest("The model is not published to this organization.");
@@ -152,7 +152,7 @@ static class RecordEndpoints
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
             var instance = await db.Instances.SingleOrDefaultAsync(item => item.Id == id);
             if (instance is null) return Results.NotFound();
-            if (!user.Memberships.Any(membership => membership.OrganizationId == instance.OrganizationId))
+            if (!Access.CanEdit(user, instance.OrganizationId))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             db.Instances.Remove(instance);
             await db.SaveChangesAsync();
@@ -165,7 +165,7 @@ static class RecordEndpoints
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
             var instance = await db.Instances.AsNoTracking().SingleOrDefaultAsync(item => item.Id == id);
             if (instance is null) return Results.NotFound("The record no longer exists. Reload the list.");
-            if (!user.Memberships.Any(membership => membership.OrganizationId == instance.OrganizationId))
+            if (!Access.CanFill(user, instance.OrganizationId))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             var row = await CurrentAsync(db, instance.OrganizationId, instance.ModelId);
             if (row is null) return Results.Conflict(Publication.RetiredText);

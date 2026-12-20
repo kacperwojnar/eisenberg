@@ -154,7 +154,7 @@ flowchart LR
 
 The website and the extension never receive the keys for Foundry, Blob, Qdrant, RabbitMQ, or the Playwright workspace. The browser does not call the API at an address compiled into the page. It calls the website, and the website container forwards that call to `API_BASE_URL`. `PUBLIC_API_URL` is the address the extension uses, copied from the website when the user opens it. `WEB_ORIGIN` is the public address of the website, and the API allows only that origin and the extension.
 
-Outside the three containers, the worker is the one that talks to the document and browser services. The API stores bytes and checks Entra tokens. Neither service creates those accounts.
+Outside the three containers, the worker is the one that talks to the document and browser services. The API stores bytes, checks Entra tokens, and searches Qdrant when the extension asks a question. Neither service creates those accounts.
 
 ```mermaid
 flowchart LR

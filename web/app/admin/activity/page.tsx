@@ -31,6 +31,7 @@ export default function ActivityPage() {
   const [rebuilds, setRebuilds] = useState<Rebuild[]>([]);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
 
   const load = useCallback(async () => {
     const query = formId ? `?formId=${formId}` : "";
@@ -61,6 +62,15 @@ export default function ActivityPage() {
       <h1>Activity</h1>
       <p className="note">Records are rebuilt in the background when a model is published, when a document is imported or deleted, and when a reinterpretation skips the migration for an organization. A failed rebuild is tried again after 1, 2, 4 and 8 minutes before it is marked failed here and on the overview.</p>
       {error && <p className="failed">{error}</p>}
+      {notice && <p className="note">{notice}</p>}
+      <p>
+        <button type="button" onClick={() => {
+          setError("");
+          api<{ removed: number }>("/admin/records/retire", { method: "POST" })
+            .then((body) => { setNotice(`Removed ${body.removed} record(s) of models that are no longer published.`); return load(); })
+            .catch((e: Error) => setError(e.message));
+        }}>Remove records of unpublished models</button>
+      </p>
       <label className="row">
         Form
         <select value={formId} onChange={(e) => setFormId(e.target.value)}>
