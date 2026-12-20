@@ -150,6 +150,18 @@ static class ReinterpretationEndpoints
             return Results.Json(rows.Select(r => new { r.RequestId, r.OrganizationId, organizationName = names.GetValueOrDefault(r.OrganizationId) ?? "", r.FormId, r.ModelId, r.Status, r.Attempts, r.Error, r.UpdatedAt }));
         });
 
+        app.MapPost("/admin/rebuilds/{requestId:guid}/retry", async (Guid requestId, HttpContext http, EisenbergDb db, MassTransit.IPublishEndpoint bus) =>
+        {
+            if (!IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var row = await db.RecordRebuilds.SingleOrDefaultAsync(item => item.RequestId == requestId);
+            if (row is null) return Results.NotFound();
+            if (row.Status != RebuildStatus.Failed) return Results.Conflict("Only a failed rebuild can be tried again.");
+            var next = new OrganizationRecordsRebuildRequested(Guid.NewGuid(), row.OrganizationId, row.FormId, row.ModelId);
+            await bus.Publish(next);
+            await db.SaveChangesAsync();
+            return Results.Json(new { next.RequestId });
+        });
+
         // The records page and the extension poll this to know when to refresh.
         app.MapGet("/records-changes", async (long? after, HttpContext http, EisenbergDb db) =>
         {

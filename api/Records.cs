@@ -181,6 +181,12 @@ static class RecordEndpoints
             if (row is null) return Results.Conflict(Publication.RetiredText);
             if (instance.NeedsReview)
                 return Results.Conflict("This record is missing required values. Correct it before filling.");
+            var organization = await db.Organizations.AsNoTracking().SingleAsync(item => item.Id == instance.OrganizationId);
+            var required = System.Text.Json.JsonSerializer.Deserialize<string[]>(organization.RequiredPropertiesJson) ?? [];
+            var valuesNow = InstanceShape.Values(instance.ValuesJson);
+            var absent = required.Where(name => !valuesNow.TryGetValue(name, out var value) || string.IsNullOrWhiteSpace(value)).ToArray();
+            if (absent.Length > 0)
+                return Results.Conflict("This organization requires " + string.Join(", ", absent) + " before a record can be filled.");
             if (row.Frozen && FreezeMode.Normalize(row.FrozenMode) == FreezeMode.Block)
                 return Results.Json(new { frozen = true, mode = FreezeMode.Block, message = Publication.BlockedText, formId = row.FormId }, statusCode: StatusCodes.Status423Locked);
             var runtime = await Runtimes.OneAsync(db, instance.ModelId);

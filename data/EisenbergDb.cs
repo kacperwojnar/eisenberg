@@ -33,6 +33,7 @@ public sealed class EisenbergDb(DbContextOptions<EisenbergDb> options) : DbConte
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<Organization>().Property(o => o.RequiredPropertiesJson).HasColumnType("jsonb");
         modelBuilder.Entity<Membership>().HasKey(m => new { m.UserId, m.OrganizationId });
         modelBuilder.Entity<Membership>()
             .HasOne(m => m.User)

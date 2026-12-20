@@ -17,7 +17,7 @@ static class DirectoryEndpoints
                 var mine = Auth.Current(http).Memberships.Select(m => m.OrganizationId).ToArray();
                 query = query.Where(o => mine.Contains(o.Id));
             }
-            return Results.Json(await query.OrderBy(o => o.Name).Select(o => new { o.Id, o.Name, o.SettingsText }).ToListAsync());
+            return Results.Json(await query.OrderBy(o => o.Name).Select(o => new { o.Id, o.Name, o.SettingsText, o.RequiredPropertiesJson }).ToListAsync());
         });
 
         app.MapPost("/organizations", async (NameBody body, HttpContext http, EisenbergDb db) =>
@@ -59,6 +59,17 @@ static class DirectoryEndpoints
             var handledAt = DateTimeOffset.UtcNow;
             foreach (var report in openReports)
                 report.HandledAt = handledAt;
+            await db.SaveChangesAsync();
+            return Results.NoContent();
+        });
+
+        app.MapPut("/organizations/{id:guid}/required-properties", async (Guid id, RequiredPropertiesBody body, HttpContext http, EisenbergDb db) =>
+        {
+            if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var organization = await db.Organizations.SingleOrDefaultAsync(o => o.Id == id);
+            if (organization is null) return Results.NotFound();
+            var names = (body.Properties ?? []).Select(name => name.Trim()).Where(name => name.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Take(40).ToArray();
+            organization.RequiredPropertiesJson = System.Text.Json.JsonSerializer.Serialize(names);
             await db.SaveChangesAsync();
             return Results.NoContent();
         });
@@ -294,3 +305,4 @@ sealed record OptionalEnabledBody(bool? Enabled);
 sealed record DisabledBody(bool Disabled);
 sealed record AccessBody(bool CanUpload, bool CanEdit, bool CanFill);
 sealed record MismatchBody(Guid OrganizationId, string? Text);
+sealed record RequiredPropertiesBody(string[]? Properties);

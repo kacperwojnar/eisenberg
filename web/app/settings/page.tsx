@@ -4,7 +4,16 @@ import { FormEvent, useEffect, useState } from "react";
 import { api } from "../../lib/api";
 
 type Me = { organizationIds: string[] };
-type Organization = { id: string; name: string; settingsText: string };
+type Organization = { id: string; name: string; settingsText: string; requiredPropertiesJson?: string };
+
+function requiredNames(json?: string) {
+  try {
+    const names = JSON.parse(json || "[]") as string[];
+    return Array.isArray(names) && names.length > 0 ? names.join(", ") : "none";
+  } catch {
+    return "none";
+  }
+}
 
 export default function SettingsPage() {
   const [rows, setRows] = useState<Organization[]>([]);
@@ -49,6 +58,7 @@ export default function SettingsPage() {
         <section key={organization.id}>
           <h2>{organization.name}</h2>
           <p>{organization.settingsText || "No settings text."}</p>
+          <p className="note">Required before filling: {requiredNames(organization.requiredPropertiesJson)}</p>
         </section>
       ))}
       {rows.length > 0 && (
