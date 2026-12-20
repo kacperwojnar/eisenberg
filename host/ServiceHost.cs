@@ -69,7 +69,11 @@ public static class ServiceHost
             var correlation = context.Request.Headers["X-Correlation-Id"].ToString();
             if (string.IsNullOrWhiteSpace(correlation)) correlation = Guid.NewGuid().ToString("N");
             context.Response.Headers["X-Correlation-Id"] = correlation;
-            using (context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("Eisenberg").BeginScope(new Dictionary<string, object> { ["CorrelationId"] = correlation }))
+            TraceScope.CorrelationId = correlation;
+            TraceScope.TraceParent = context.Request.Headers["traceparent"].ToString() is { Length: > 0 } parent ? parent : System.Diagnostics.Activity.Current?.Id;
+            var traceId = System.Diagnostics.Activity.Current?.TraceId.ToString() ?? "";
+            if (traceId.Length > 0) context.Response.Headers["X-Trace-Id"] = traceId;
+            using (context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("Eisenberg").BeginScope(new Dictionary<string, object> { ["CorrelationId"] = correlation, ["TraceId"] = traceId }))
                 await next();
         });
         if (seed) await Seed.EnsureAsync(app.Services, app.Configuration);

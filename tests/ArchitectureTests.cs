@@ -63,6 +63,14 @@ public class ArchitectureTests
         var restored = KafkaOutbox.ToEvent(row).Payload<DocumentRead>();
         Assert.Equal(organization, restored.OrganizationId);
         Assert.Equal(DomainEventTypes.DocumentRead, row.Type);
+        TraceScope.CorrelationId = "corr-1";
+        TraceScope.TraceParent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01";
+        var traced = KafkaOutbox.Enqueue(db, KafkaTopics.Documents, organization.ToString(), DomainEventTypes.DocumentRead, new DocumentRead(Guid.NewGuid(), organization));
+        var envelope = KafkaOutbox.ToEvent(traced);
+        Assert.Equal("corr-1", envelope.CorrelationId);
+        Assert.Equal("00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01", envelope.TraceParent);
+        TraceScope.CorrelationId = null;
+        TraceScope.TraceParent = null;
     }
 
     [Fact]

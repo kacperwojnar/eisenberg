@@ -232,14 +232,7 @@ static class RecordsLookup
 {
     public static async Task<List<FormInstance>> InstancesAsync(HttpContext http, IHttpClientFactory httpFactory, IConfiguration configuration, Guid organizationId)
     {
-        var records = (configuration["RECORDS_URL"] ?? "http://records:5103").TrimEnd('/');
-        var client = httpFactory.CreateClient();
-        using var request = new HttpRequestMessage(HttpMethod.Get, records + "/form-instances");
-        request.Headers.TryAddWithoutValidation("Authorization", http.Request.Headers.Authorization.ToString());
-        var correlation = http.Request.Headers["X-Correlation-Id"].ToString();
-        if (!string.IsNullOrWhiteSpace(correlation))
-            request.Headers.TryAddWithoutValidation("X-Correlation-Id", correlation);
-        using var response = await client.SendAsync(request, http.RequestAborted);
+        using var response = await Peer.SendAsync(http, httpFactory, HttpMethod.Get, Peer.Url(configuration, "RECORDS_URL", "http://records:5103"), "/form-instances", null);
         response.EnsureSuccessStatusCode();
         using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(http.RequestAborted));
         var instances = new List<FormInstance>();

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Eisenberg.Data;
 
 /// <summary>Calls another service and forwards the caller's bearer token and correlation id.</summary>
 public static class Peer
@@ -20,6 +21,9 @@ public static class Peer
         var correlation = http.Request.Headers["X-Correlation-Id"].ToString();
         if (!string.IsNullOrWhiteSpace(correlation))
             request.Headers.TryAddWithoutValidation("X-Correlation-Id", correlation);
+        var traceParent = TraceScope.TraceParent;
+        if (!string.IsNullOrWhiteSpace(traceParent))
+            request.Headers.TryAddWithoutValidation("traceparent", traceParent);
         return await client.SendAsync(request, http.RequestAborted);
     }
 

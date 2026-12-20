@@ -78,6 +78,9 @@ public static class Auth
         var correlation = context.Request.Headers["X-Correlation-Id"].ToString();
         if (!string.IsNullOrWhiteSpace(correlation))
             request.Headers.TryAddWithoutValidation("X-Correlation-Id", correlation);
+        var traceParent = TraceScope.TraceParent;
+        if (!string.IsNullOrWhiteSpace(traceParent))
+            request.Headers.TryAddWithoutValidation("traceparent", traceParent);
         HttpResponseMessage response;
         try
         {

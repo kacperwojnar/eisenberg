@@ -1,7 +1,10 @@
+using Azure.Monitor.OpenTelemetry.AspNetCore;
+using Eisenberg.Data;
 using Yarp.ReverseProxy.Configuration;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.AddEnvironmentVariables();
+builder.Services.AddOpenTelemetry().UseAzureMonitor();
 
 var routes = new[]
 {
@@ -27,6 +30,18 @@ builder.Services.AddReverseProxy().LoadFromMemory(routes.SelectMany(route => rou
 builder.Services.AddHttpClient();
 
 var app = builder.Build();
+app.Use(async (context, next) =>
+{
+    var correlation = context.Request.Headers["X-Correlation-Id"].ToString();
+    if (string.IsNullOrWhiteSpace(correlation)) correlation = Guid.NewGuid().ToString("N");
+    context.Request.Headers["X-Correlation-Id"] = correlation;
+    context.Response.Headers["X-Correlation-Id"] = correlation;
+    TraceScope.CorrelationId = correlation;
+    TraceScope.TraceParent = System.Diagnostics.Activity.Current?.Id;
+    var traceId = System.Diagnostics.Activity.Current?.TraceId.ToString() ?? "";
+    if (traceId.Length > 0) context.Response.Headers["X-Trace-Id"] = traceId;
+    await next();
+});
 app.MapGet("/health", async (IHttpClientFactory httpFactory, CancellationToken cancellationToken) =>
 {
     var http = httpFactory.CreateClient();

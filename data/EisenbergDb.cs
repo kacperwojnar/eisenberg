@@ -102,6 +102,7 @@ public sealed class EisenbergDb(DbContextOptions<EisenbergDb> options) : DbConte
         modelBuilder.Entity<AuditEntry>().HasIndex(a => a.At);
         modelBuilder.Entity<KafkaOutboxMessage>().ToTable("KafkaOutbox", "messaging");
         modelBuilder.Entity<KafkaOutboxMessage>().Property(m => m.PayloadJson).HasColumnType("jsonb");
+        modelBuilder.Entity<KafkaOutboxMessage>().Property(m => m.TraceParent).HasMaxLength(128);
         modelBuilder.Entity<KafkaOutboxMessage>().HasIndex(m => m.PublishedAt);
         modelBuilder.Entity<ProcessedKafkaEvent>().ToTable("ProcessedKafkaEvents", "messaging");
         modelBuilder.Entity<UsageEvent>().HasIndex(e => e.At);

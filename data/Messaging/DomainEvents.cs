@@ -7,7 +7,7 @@ namespace Eisenberg.Contracts;
 /// Kafka carries facts that more than one service may read later. The key keeps one organization's
 /// or one form's events in order.
 /// </summary>
-public sealed record DomainEvent(Guid Id, string Type, string Key, string PayloadJson, DateTimeOffset At)
+public sealed record DomainEvent(Guid Id, string Type, string Key, string PayloadJson, DateTimeOffset At, string? CorrelationId = null, string? TraceParent = null)
 {
     public T Payload<T>() => JsonSerializer.Deserialize<T>(PayloadJson)
         ?? throw new InvalidOperationException($"The {Type} event has no payload.");

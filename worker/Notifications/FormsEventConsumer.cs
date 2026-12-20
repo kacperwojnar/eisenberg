@@ -11,6 +11,9 @@ sealed class FormsEventConsumer(EisenbergDb db) : IConsumer<DomainEvent>
     public async Task Consume(ConsumeContext<DomainEvent> context)
     {
         var message = context.Message;
+        using var activity = TraceScope.Continue("kafka " + message.Type, message.TraceParent);
+        TraceScope.CorrelationId = message.CorrelationId;
+        TraceScope.TraceParent = message.TraceParent;
         if (message.Type is not (DomainEventTypes.ModelPublished or DomainEventTypes.FormArchived or DomainEventTypes.InterpretationFinished))
             return;
         if (await db.ProcessedKafkaEvents.AnyAsync(row => row.Id == message.Id, context.CancellationToken))
