@@ -36,7 +36,7 @@ static class RecordEndpoints
                 }));
         });
 
-        app.MapGet("/form-instances", async (HttpContext http, EisenbergDb db) =>
+        app.MapGet("/form-instances", async (string? q, HttpContext http, EisenbergDb db) =>
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -50,6 +50,12 @@ static class RecordEndpoints
                     .ToListAsync())
                 .Where(instance => pairs.Contains((instance.OrganizationId, instance.ModelId)))
                 .ToList();
+            var search = q?.Trim() ?? "";
+            if (search.Length > 0)
+                instances = instances.Where(instance =>
+                    instance.Label.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                    instance.TypeName.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                    instance.ValuesJson.Contains(search, StringComparison.OrdinalIgnoreCase)).ToList();
             var runtimes = await Runtimes.LoadAsync(db, modelIds);
             var orgs = await db.Organizations.Where(org => organizationIds.Contains(org.Id)).ToDictionaryAsync(org => org.Id, org => org.Name);
             return Results.Json(new

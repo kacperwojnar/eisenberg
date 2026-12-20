@@ -74,6 +74,8 @@ static class FileEndpoints
                 return Results.BadRequest("organizationId is required.");
             if (!Access.CanUpload(user, organizationId))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
+            if (!RequestLimits.Allow($"upload:{user.Id}", 30, TimeSpan.FromMinutes(10)))
+                return Results.Json("Too many uploads. Wait a few minutes and try again.", statusCode: StatusCodes.Status429TooManyRequests);
             var uploaded = form.Files.FirstOrDefault();
             if (uploaded is null) return Results.BadRequest("A file is required.");
             if (uploaded.Length == 0) return Results.BadRequest("The file is empty.");

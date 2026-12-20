@@ -95,10 +95,11 @@ export default function InstancesPage() {
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [query, setQuery] = useState("");
   const selectedRef = useRef<Instance | null>(null);
 
   async function load() {
-    const body = await api<{ instances: Instance[] }>("/form-instances");
+    const body = await api<{ instances: Instance[] }>(query.trim() ? `/form-instances?q=${encodeURIComponent(query.trim())}` : "/form-instances");
     setInstances(body.instances);
     const published = await api<PublishedModel[]>("/published-models");
     setModels(published);
@@ -255,6 +256,10 @@ export default function InstancesPage() {
         </p>
       ))}
       {models.length === 0 && <p>No form is published to your organizations yet. The admin publishes forms; records appear here after that.</p>}
+      <form className="row" onSubmit={(event) => { event.preventDefault(); load().catch((e: Error) => setError(e.message)); }}>
+        <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search records" aria-label="Search records" />
+        <button type="submit">Search</button>
+      </form>
 
       {models.length > 0 && model && (
         adding ? (

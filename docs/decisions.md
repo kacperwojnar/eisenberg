@@ -117,3 +117,5 @@ These are the choices made where the product plan left a question open. Each one
 57. An admin can compare two models of the same form and download the audit log as CSV.
 
 58. Health fails when more than 500 Kafka outbox rows are still unpublished. A smaller backlog is reported and the process stays healthy.
+
+59. `GET /form-instances?q=` keeps records whose label, type or values contain the text. A user may upload at most 30 files in 10 minutes.
