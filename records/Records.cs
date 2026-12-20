@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Eisenberg.Contracts;
 using Eisenberg.Data;
 using Microsoft.EntityFrameworkCore;
 
@@ -12,14 +13,14 @@ static class RecordEndpoints
 {
     public static void MapRecords(this WebApplication app)
     {
-        app.MapGet("/published-models", async (HttpContext http, EisenbergDb db) =>
+        app.MapGet("/published-models", async (HttpContext http, RecordsDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
             var organizationIds = user.Memberships.Select(membership => membership.OrganizationId).ToArray();
-            var current = await Publication.CurrentAsync(db, organizationIds);
-            var names = await db.Organizations.Where(org => organizationIds.Contains(org.Id)).ToDictionaryAsync(org => org.Id, org => org.Name);
-            var runtimes = await Runtimes.LoadAsync(db, current.Select(row => row.ModelId));
+            var current = await FormsLookup.PublicationsAsync(http, httpFactory, configuration);
+            var names = await FormsLookup.OrganizationsAsync(http, httpFactory, configuration);
+            var runtimes = await FormsLookup.RuntimesAsync(http, httpFactory, configuration, current.Select(row => row.ModelId));
             return Results.Json(current
                 .OrderBy(row => names.GetValueOrDefault(row.OrganizationId)).ThenBy(row => row.Address)
                 .Select(row => new
@@ -36,12 +37,12 @@ static class RecordEndpoints
                 }));
         });
 
-        app.MapGet("/form-instances", async (string? q, HttpContext http, EisenbergDb db) =>
+        app.MapGet("/form-instances", async (string? q, HttpContext http, RecordsDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
             var organizationIds = user.Memberships.Select(membership => membership.OrganizationId).ToArray();
-            var current = await Publication.CurrentAsync(db, organizationIds);
+            var current = await FormsLookup.PublicationsAsync(http, httpFactory, configuration);
             var pairs = current.Select(row => (row.OrganizationId, row.ModelId)).ToHashSet();
             var modelIds = current.Select(row => row.ModelId).Distinct().ToArray();
             var instances = (await db.Instances.AsNoTracking()
@@ -56,8 +57,8 @@ static class RecordEndpoints
                     instance.Label.Contains(search, StringComparison.OrdinalIgnoreCase) ||
                     instance.TypeName.Contains(search, StringComparison.OrdinalIgnoreCase) ||
                     instance.ValuesJson.Contains(search, StringComparison.OrdinalIgnoreCase)).ToList();
-            var runtimes = await Runtimes.LoadAsync(db, modelIds);
-            var orgs = await db.Organizations.Where(org => organizationIds.Contains(org.Id)).ToDictionaryAsync(org => org.Id, org => org.Name);
+            var runtimes = await FormsLookup.RuntimesAsync(http, httpFactory, configuration, modelIds);
+            var orgs = await FormsLookup.OrganizationsAsync(http, httpFactory, configuration);
             return Results.Json(new
             {
                 instances = instances.Select(instance =>
@@ -90,7 +91,7 @@ static class RecordEndpoints
             });
         });
 
-        app.MapGet("/form-instances/{id:guid}", async (Guid id, HttpContext http, EisenbergDb db) =>
+        app.MapGet("/form-instances/{id:guid}", async (Guid id, HttpContext http, RecordsDb db) =>
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -101,7 +102,7 @@ static class RecordEndpoints
             return Results.Json(new { instance.Id, instance.OrganizationId, instance.ModelId, instance.Label });
         });
 
-        app.MapPut("/form-instances/{id:guid}", async (Guid id, InstanceBody body, HttpContext http, EisenbergDb db) =>
+        app.MapPut("/form-instances/{id:guid}", async (Guid id, InstanceBody body, HttpContext http, RecordsDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -109,10 +110,10 @@ static class RecordEndpoints
             if (instance is null) return Results.NotFound();
             if (!Access.CanEdit(user, instance.OrganizationId))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
-            if (await CurrentAsync(db, instance.OrganizationId, instance.ModelId) is null)
+            if (await FormsLookup.CurrentAsync(http, httpFactory, configuration, instance.OrganizationId, instance.ModelId) is null)
                 return Results.Conflict(Publication.RetiredText);
             if (body.Values.ValueKind != JsonValueKind.Object) return Results.BadRequest("Values must be an object.");
-            var runtime = await Runtimes.OneAsync(db, instance.ModelId);
+            var runtime = await FormsLookup.RuntimeAsync(http, httpFactory, configuration, instance.ModelId);
             var edited = InstanceShape.Clean(runtime, instance.TypeName, instance.SubclassName, body.Values);
             var problems = runtime.Problems(instance.TypeName, instance.SubclassName, edited);
             if (problems.Count > 0) return FieldErrors(problems);
@@ -128,19 +129,19 @@ static class RecordEndpoints
             return Results.NoContent();
         });
 
-        app.MapPost("/form-instances", async (NewInstanceBody body, HttpContext http, EisenbergDb db) =>
+        app.MapPost("/form-instances", async (NewInstanceBody body, HttpContext http, RecordsDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
             if (!Access.CanEdit(user, body.OrganizationId))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
-            if (await CurrentAsync(db, body.OrganizationId, body.ModelId) is null)
+            if (await FormsLookup.CurrentAsync(http, httpFactory, configuration, body.OrganizationId, body.ModelId) is null)
                 return Results.BadRequest("The model is not published to this organization.");
             if (body.Values.ValueKind != JsonValueKind.Object) return Results.BadRequest("Values must be an object.");
             var typeName = body.TypeName?.Trim() ?? "";
             if (typeName.Length == 0) return Results.BadRequest("Choose a type.");
             var subclass = string.IsNullOrWhiteSpace(body.SubclassName) ? null : body.SubclassName.Trim();
-            var runtime = await Runtimes.OneAsync(db, body.ModelId);
+            var runtime = await FormsLookup.RuntimeAsync(http, httpFactory, configuration, body.ModelId);
             var values = InstanceShape.Clean(runtime, typeName, subclass, body.Values);
             var problems = runtime.Problems(typeName, subclass, values);
             if (problems.Count > 0) return FieldErrors(problems);
@@ -167,7 +168,7 @@ static class RecordEndpoints
 
         // A corrected record is kept when the records are rebuilt, so a rebuild can add a generated twin of
         // it. Deleting is how a user removes the one they do not want.
-        app.MapDelete("/form-instances/{id:guid}", async (Guid id, HttpContext http, EisenbergDb db) =>
+        app.MapDelete("/form-instances/{id:guid}", async (Guid id, HttpContext http, RecordsDb db) =>
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -180,7 +181,7 @@ static class RecordEndpoints
             return Results.NoContent();
         });
 
-        app.MapGet("/form-instances/{id:guid}/fill-plan", async (Guid id, HttpContext http, EisenbergDb db) =>
+        app.MapGet("/form-instances/{id:guid}/fill-plan", async (Guid id, HttpContext http, RecordsDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -188,19 +189,18 @@ static class RecordEndpoints
             if (instance is null) return Results.NotFound("The record no longer exists. Reload the list.");
             if (!Access.CanFill(user, instance.OrganizationId))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
-            var row = await CurrentAsync(db, instance.OrganizationId, instance.ModelId);
+            var row = await FormsLookup.CurrentAsync(http, httpFactory, configuration, instance.OrganizationId, instance.ModelId);
             if (row is null) return Results.Conflict(Publication.RetiredText);
             if (instance.NeedsReview)
                 return Results.Conflict("This record is missing required values. Correct it before filling.");
-            var organization = await db.Organizations.AsNoTracking().SingleAsync(item => item.Id == instance.OrganizationId);
-            var required = System.Text.Json.JsonSerializer.Deserialize<string[]>(organization.RequiredPropertiesJson) ?? [];
+            var required = await FormsLookup.RequiredAsync(http, httpFactory, configuration, instance.OrganizationId);
             var valuesNow = InstanceShape.Values(instance.ValuesJson);
             var absent = required.Where(name => !valuesNow.TryGetValue(name, out var value) || string.IsNullOrWhiteSpace(value)).ToArray();
             if (absent.Length > 0)
                 return Results.Conflict("This organization requires " + string.Join(", ", absent) + " before a record can be filled.");
             if (row.Frozen && FreezeMode.Normalize(row.FrozenMode) == FreezeMode.Block)
                 return Results.Json(new { frozen = true, mode = FreezeMode.Block, message = Publication.BlockedText, formId = row.FormId }, statusCode: StatusCodes.Status423Locked);
-            var runtime = await Runtimes.OneAsync(db, instance.ModelId);
+            var runtime = await FormsLookup.RuntimeAsync(http, httpFactory, configuration, instance.ModelId);
             var values = InstanceShape.Values(instance.ValuesJson);
             return Results.Json(new
             {
@@ -211,10 +211,101 @@ static class RecordEndpoints
                 steps = runtime.Plan(instance.TypeName, instance.SubclassName, values)
             });
         });
-    }
 
-    private static async Task<PublishedTo?> CurrentAsync(EisenbergDb db, Guid organizationId, Guid modelId) =>
-        (await Publication.CurrentAsync(db, [organizationId])).FirstOrDefault(row => row.ModelId == modelId);
+        app.MapGet("/admin/records", async (Guid? organizationId, HttpContext http, RecordsDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
+        {
+            if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var query = db.Instances.AsNoTracking().AsQueryable();
+            if (organizationId is Guid id) query = query.Where(instance => instance.OrganizationId == id);
+            var rows = await query.OrderByDescending(instance => instance.UpdatedAt).Take(300).ToListAsync();
+            var names = await FormsLookup.OrganizationsAsync(http, httpFactory, configuration);
+            return Results.Json(rows.Select(instance => new
+            {
+                instance.Id,
+                instance.OrganizationId,
+                organizationName = names.GetValueOrDefault(instance.OrganizationId) ?? "",
+                instance.ModelId,
+                instance.TypeName,
+                instance.Label,
+                instance.Generated,
+                instance.NeedsReview,
+                instance.UpdatedAt
+            }));
+        });
+
+        app.MapPost("/admin/records/retire", async (HttpContext http, RecordsDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
+        {
+            if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            using var document = await Peer.GetAsync(http, httpFactory, Peer.Url(configuration, "FORMS_URL", "http://forms:5105"), "/internal/published-model-ids");
+            var published = document.RootElement.EnumerateArray().Select(item => item.GetGuid()).ToHashSet();
+            var old = await db.Instances.Where(instance => !published.Contains(instance.ModelId)).ToListAsync();
+            db.Instances.RemoveRange(old);
+            await db.SaveChangesAsync();
+            return Results.Json(new { removed = old.Count });
+        });
+
+        app.MapGet("/admin/rebuilds", async (Guid? formId, HttpContext http, RecordsDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
+        {
+            if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var query = db.RecordRebuilds.AsNoTracking();
+            if (formId is Guid id) query = query.Where(r => r.FormId == id);
+            var rows = await query.OrderByDescending(r => r.UpdatedAt).Take(100).ToListAsync();
+            var names = await FormsLookup.OrganizationsAsync(http, httpFactory, configuration);
+            return Results.Json(rows.Select(r => new { r.RequestId, r.OrganizationId, organizationName = names.GetValueOrDefault(r.OrganizationId) ?? "", r.FormId, r.ModelId, r.Status, r.Attempts, r.Error, r.UpdatedAt }));
+        });
+
+        app.MapPost("/admin/rebuilds/{requestId:guid}/retry", async (Guid requestId, HttpContext http, RecordsDb db, MassTransit.IPublishEndpoint bus) =>
+        {
+            if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var row = await db.RecordRebuilds.SingleOrDefaultAsync(item => item.RequestId == requestId);
+            if (row is null) return Results.NotFound();
+            if (row.Status != RebuildStatus.Failed) return Results.Conflict("Only a failed rebuild can be tried again.");
+            var next = new OrganizationRecordsRebuildRequested(Guid.NewGuid(), row.OrganizationId, row.FormId, row.ModelId);
+            await bus.Publish(next);
+            await db.SaveChangesAsync();
+            return Results.Json(new { next.RequestId });
+        });
+
+        app.MapGet("/records-changes", async (long? after, HttpContext http, RecordsDb db) =>
+        {
+            var user = Auth.Current(http);
+            if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var organizationIds = user.Memberships.Select(m => m.OrganizationId).ToArray();
+            var since = after ?? 0;
+            var changes = await db.RecordsChanges.AsNoTracking()
+                .Where(c => organizationIds.Contains(c.OrganizationId) && c.Id > since)
+                .OrderBy(c => c.Id).Take(200).ToListAsync();
+            var latest = changes.Count > 0
+                ? changes[^1].Id
+                : await db.RecordsChanges.Where(c => organizationIds.Contains(c.OrganizationId)).MaxAsync(c => (long?)c.Id) ?? 0;
+            return Results.Json(new { latest, changes = changes.Select(c => new { c.Id, c.OrganizationId, c.FormId, c.ModelId, c.Reason, c.ChangedAt }) });
+        });
+
+        app.MapGet("/records-changes/stream", async (HttpContext http, RecordsDb db, CancellationToken cancellationToken) =>
+        {
+            var user = Auth.Current(http);
+            if (user.Role != "user")
+            {
+                http.Response.StatusCode = StatusCodes.Status403Forbidden;
+                return;
+            }
+            var organizationIds = user.Memberships.Select(m => m.OrganizationId).ToArray();
+            http.Response.Headers.ContentType = "text/event-stream";
+            http.Response.Headers.CacheControl = "no-cache";
+            var latest = await db.RecordsChanges.Where(c => organizationIds.Contains(c.OrganizationId)).MaxAsync(c => (long?)c.Id, cancellationToken) ?? 0;
+            await http.Response.WriteAsync($"data: {latest}\n\n", cancellationToken);
+            await http.Response.Body.FlushAsync(cancellationToken);
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
+                var next = await db.RecordsChanges.Where(c => organizationIds.Contains(c.OrganizationId) && c.Id > latest).MaxAsync(c => (long?)c.Id, cancellationToken);
+                if (next is null) continue;
+                latest = next.Value;
+                await http.Response.WriteAsync($"data: {latest}\n\n", cancellationToken);
+                await http.Response.Body.FlushAsync(cancellationToken);
+            }
+        });
+    }
 
     private static IResult FieldErrors(IReadOnlyList<FieldProblem> problems) =>
         Results.Json(new { problems = problems.Select(problem => new { property = problem.Property, message = problem.Message }) }, statusCode: StatusCodes.Status400BadRequest);
@@ -243,20 +334,55 @@ static class RecordEndpoints
     }
 }
 
-static class Runtimes
+static class FormsLookup
 {
-    public static async Task<Dictionary<Guid, FormRuntime>> LoadAsync(EisenbergDb db, IEnumerable<Guid> modelIds)
+    public static async Task<List<PublishedTo>> PublicationsAsync(HttpContext http, IHttpClientFactory httpFactory, IConfiguration configuration)
     {
-        var ids = modelIds.Distinct().ToArray();
-        var versions = await db.ModelVersions.AsNoTracking().Where(model => ids.Contains(model.Id)).ToListAsync();
-        var lists = await db.ChoiceLists.AsNoTracking().Where(list => ids.Contains(list.ModelId)).ToListAsync();
-        return versions.ToDictionary(
-            version => version.Id,
-            version => FormRuntime.Parse(version.ModelJson, lists.Where(list => list.ModelId == version.Id).Select(list => (list.Id.ToString(), list.IsComplete, list.ChoicesJson))));
+        using var document = await Peer.GetAsync(http, httpFactory, Peer.Url(configuration, "FORMS_URL", "http://forms:5105"), "/internal/publications");
+        return document.RootElement.EnumerateArray().Select(row => new PublishedTo(
+            row.GetProperty("organizationId").GetGuid(),
+            row.GetProperty("formId").GetGuid(),
+            row.GetProperty("modelId").GetGuid(),
+            row.GetProperty("address").GetString() ?? "",
+            row.TryGetProperty("frozenByProcessId", out var frozen) && frozen.ValueKind != JsonValueKind.Null ? frozen.GetGuid() : null,
+            row.TryGetProperty("frozenMode", out var mode) && mode.ValueKind == JsonValueKind.String ? mode.GetString() : null)).ToList();
     }
 
-    public static async Task<FormRuntime> OneAsync(EisenbergDb db, Guid modelId) =>
-        (await LoadAsync(db, [modelId])).GetValueOrDefault(modelId) ?? FormRuntime.Parse("""{"types":[]}""", []);
+    public static async Task<PublishedTo?> CurrentAsync(HttpContext http, IHttpClientFactory httpFactory, IConfiguration configuration, Guid organizationId, Guid modelId) =>
+        (await PublicationsAsync(http, httpFactory, configuration)).FirstOrDefault(row => row.OrganizationId == organizationId && row.ModelId == modelId);
+
+    public static async Task<Dictionary<Guid, string>> OrganizationsAsync(HttpContext http, IHttpClientFactory httpFactory, IConfiguration configuration)
+    {
+        using var document = await Peer.GetAsync(http, httpFactory, Peer.Url(configuration, "IDENTITY_URL", "http://identity:5101"), "/organizations");
+        return document.RootElement.EnumerateArray().ToDictionary(row => row.GetProperty("id").GetGuid(), row => row.GetProperty("name").GetString() ?? "");
+    }
+
+    public static async Task<string[]> RequiredAsync(HttpContext http, IHttpClientFactory httpFactory, IConfiguration configuration, Guid organizationId)
+    {
+        using var document = await Peer.GetAsync(http, httpFactory, Peer.Url(configuration, "IDENTITY_URL", "http://identity:5101"), "/organizations");
+        foreach (var row in document.RootElement.EnumerateArray())
+        {
+            if (row.GetProperty("id").GetGuid() != organizationId) continue;
+            var json = row.TryGetProperty("requiredPropertiesJson", out var required) ? required.GetString() : "[]";
+            return JsonSerializer.Deserialize<string[]>(string.IsNullOrWhiteSpace(json) ? "[]" : json) ?? [];
+        }
+        return [];
+    }
+
+    public static async Task<Dictionary<Guid, FormRuntime>> RuntimesAsync(HttpContext http, IHttpClientFactory httpFactory, IConfiguration configuration, IEnumerable<Guid> modelIds)
+    {
+        var ids = modelIds.Distinct().ToArray();
+        if (ids.Length == 0) return [];
+        using var document = await Peer.GetAsync(http, httpFactory, Peer.Url(configuration, "FORMS_URL", "http://forms:5105"), "/internal/models?ids=" + string.Join(',', ids));
+        return document.RootElement.EnumerateArray().ToDictionary(
+            row => row.GetProperty("id").GetGuid(),
+            row => FormRuntime.Parse(
+                row.GetProperty("modelJson").GetString() ?? "{}",
+                row.GetProperty("lists").EnumerateArray().Select(list => (list.GetProperty("id").GetGuid().ToString(), list.GetProperty("isComplete").GetBoolean(), list.GetProperty("choicesJson").GetString() ?? "[]"))));
+    }
+
+    public static async Task<FormRuntime> RuntimeAsync(HttpContext http, IHttpClientFactory httpFactory, IConfiguration configuration, Guid modelId) =>
+        (await RuntimesAsync(http, httpFactory, configuration, [modelId])).GetValueOrDefault(modelId) ?? FormRuntime.Parse("""{"types":[]}""", []);
 }
 
 static class InstanceShape

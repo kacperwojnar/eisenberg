@@ -79,4 +79,15 @@ public class ArchitectureTests
         Assert.Equal("activity", db.Model.FindEntityType(typeof(AuditEntry))!.GetSchema());
         Assert.Equal("messaging", db.Model.FindEntityType(typeof(KafkaOutboxMessage))!.GetSchema());
     }
+
+    [Fact]
+    public void A_documents_context_does_not_map_users()
+    {
+        var options = new Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<DocumentsDb>()
+            .UseNpgsql("Host=localhost;Database=none").Options;
+        using var db = new DocumentsDb(options);
+        Assert.NotNull(db.Model.FindEntityType(typeof(StoredFile)));
+        Assert.Null(db.Model.FindEntityType(typeof(AppUser)));
+        Assert.Null(db.Model.FindEntityType(typeof(FormInstance)));
+    }
 }

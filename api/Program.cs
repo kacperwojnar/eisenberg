@@ -5,12 +5,12 @@ builder.Configuration.AddEnvironmentVariables();
 
 var routes = new[]
 {
-    Route("identity", 0, "identity", "/auth", "/me", "/organizations/{**catch-all}", "/users/{**catch-all}", "/settings-mismatches", "/content-understanding", "/admin/mismatches", "/admin/files/{**catch-all}", "/files/{id}/content-understanding"),
-    Route("documents", 1, "documents", "/files", "/files/{**catch-all}"),
-    Route("records", 1, "records", "/published-models", "/form-instances/{**catch-all}", "/records-changes", "/records-changes/{**catch-all}"),
+    Route("identity", 0, "identity", "/auth", "/me", "/organizations", "/organizations/{**catch-all}", "/users", "/users/{**catch-all}", "/settings-mismatches", "/content-understanding", "/admin/mismatches"),
+    Route("documents", 1, "documents", "/files", "/files/{**catch-all}", "/admin/files", "/admin/files/{**catch-all}"),
+    Route("records", 1, "records", "/published-models", "/form-instances", "/form-instances/{**catch-all}", "/records-changes", "/records-changes/{**catch-all}", "/admin/records", "/admin/records/{**catch-all}", "/admin/rebuilds", "/admin/rebuilds/{**catch-all}"),
     Route("fill", 1, "fill", "/filled-forms", "/fill-sessions", "/chat", "/computer-use", "/form-changes"),
-    Route("forms", 1, "forms", "/admin/forms/{**catch-all}", "/admin/runs/{**catch-all}", "/admin/artifacts/{**catch-all}", "/admin/models/{**catch-all}", "/admin/form-changes", "/admin/form-changes/{**catch-all}", "/admin/reinterpretations", "/admin/reinterpretations/{**catch-all}"),
-    Route("activity", 1, "activity", "/admin/attention", "/admin/notices/{**catch-all}", "/admin/rebuilds", "/admin/rebuilds/{**catch-all}", "/admin/audit", "/admin/audit.csv", "/admin/usage", "/admin/records", "/admin/records/{**catch-all}")
+    Route("forms", 1, "forms", "/admin/forms", "/admin/forms/{**catch-all}", "/admin/runs/{**catch-all}", "/admin/artifacts/{**catch-all}", "/admin/models/{**catch-all}", "/admin/form-changes", "/admin/form-changes/{**catch-all}", "/admin/reinterpretations", "/admin/reinterpretations/{**catch-all}"),
+    Route("activity", 1, "activity", "/admin/attention", "/admin/notices", "/admin/notices/{**catch-all}", "/admin/audit", "/admin/audit.csv", "/admin/usage")
 };
 
 var clusters = new[]

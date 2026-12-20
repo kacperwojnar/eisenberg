@@ -11,7 +11,8 @@ namespace Eisenberg.Data.Messaging;
 /// Sends Kafka outbox rows after they commit. A crash between the save and the send leaves the row
 /// unpublished, and the next pass sends it. Consumers ignore an event id they have already handled.
 /// </summary>
-sealed class KafkaOutboxDispatcher(IServiceProvider services, ILogger<KafkaOutboxDispatcher> logger) : BackgroundService
+sealed class KafkaOutboxDispatcher<TDb>(IServiceProvider services, ILogger<KafkaOutboxDispatcher<TDb>> logger) : BackgroundService
+    where TDb : DbContext
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -32,9 +33,9 @@ sealed class KafkaOutboxDispatcher(IServiceProvider services, ILogger<KafkaOutbo
     private async Task DispatchAsync(CancellationToken cancellationToken)
     {
         await using var scope = services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<EisenbergDb>();
+        var db = scope.ServiceProvider.GetRequiredService<TDb>();
         var producers = scope.ServiceProvider.GetRequiredService<ITopicProducerProvider>();
-        var pending = await db.KafkaOutbox
+        var pending = await db.Set<KafkaOutboxMessage>()
             .Where(row => row.PublishedAt == null)
             .OrderBy(row => row.CreatedAt)
             .Take(50)

@@ -10,11 +10,12 @@ static class ExtensionEndpoints
 {
     public static void MapExtension(this WebApplication app)
     {
-        app.MapGet("/filled-forms", async (HttpContext http, EisenbergDb db) =>
+        app.MapGet("/filled-forms", async (HttpContext http, FillDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
-            var names = await db.Organizations.ToDictionaryAsync(o => o.Id, o => o.Name);
+            using var orgs = await Peer.GetAsync(http, httpFactory, Peer.Url(configuration, "IDENTITY_URL", "http://identity:5101"), "/organizations");
+            var names = orgs.RootElement.EnumerateArray().ToDictionary(row => row.GetProperty("id").GetGuid(), row => row.GetProperty("name").GetString() ?? "");
             var rows = await db.FilledForms.AsNoTracking().Where(f => f.UserId == user.Id)
                 .OrderByDescending(f => f.CreatedAt)
                 .Take(1000)
@@ -24,7 +25,7 @@ static class ExtensionEndpoints
         });
 
         // Create and read only. There is no update and no delete for a filled-form note, ever.
-        app.MapGet("/fill-sessions", async (HttpContext http, EisenbergDb db) =>
+        app.MapGet("/fill-sessions", async (HttpContext http, FillDb db) =>
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -33,7 +34,7 @@ static class ExtensionEndpoints
             return Results.Json(rows.Select(session => new { session.Id, session.OrganizationId, session.FormId, session.InstanceId, session.Step, session.UpdatedAt }));
         });
 
-        app.MapPost("/fill-sessions", async (FillSessionBody body, HttpContext http, EisenbergDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
+        app.MapPost("/fill-sessions", async (FillSessionBody body, HttpContext http, FillDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -61,7 +62,7 @@ static class ExtensionEndpoints
             return Results.Json(new { session.Id, session.Step });
         });
 
-        app.MapPost("/filled-forms", async (SummaryBody body, HttpContext http, EisenbergDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
+        app.MapPost("/filled-forms", async (SummaryBody body, HttpContext http, FillDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -88,7 +89,7 @@ static class ExtensionEndpoints
             return Results.Json(new { info.Id });
         });
 
-        app.MapPost("/form-changes", async (FormChangeBody body, HttpContext http, EisenbergDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
+        app.MapPost("/form-changes", async (FormChangeBody body, HttpContext http, FillDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -98,23 +99,13 @@ static class ExtensionEndpoints
             if (!publishedHere) return Results.BadRequest("That form is not published to this organization.");
             var text = body.Text?.Trim() ?? "";
             if (text.Length == 0) return Results.BadRequest("Text is required.");
-            // One open report per form and organization is enough for the admin; a repeated fill does not add another.
-            if (await db.FormChangeReports.AnyAsync(item => item.FormId == body.FormId && item.OrganizationId == body.OrganizationId && item.HandledAt == null))
-                return Results.Json(new { duplicate = true });
-            db.FormChangeReports.Add(new FormChangeReport
-            {
-                Id = Guid.NewGuid(),
-                OrganizationId = body.OrganizationId,
-                UserId = user.Id,
-                FormId = body.FormId,
-                CreatedAt = DateTimeOffset.UtcNow,
-                Text = Limit(text, 8000)
-            });
-            await db.SaveChangesAsync();
-            return Results.Json(new { duplicate = false });
+            using var content = JsonContent.Create(new { body.OrganizationId, body.FormId, Text = Limit(text, 8000) });
+            using var response = await Peer.SendAsync(http, httpFactory, HttpMethod.Post, Peer.Url(configuration, "FORMS_URL", "http://forms:5105"), "/internal/form-changes", content);
+            var payload = await response.Content.ReadAsStringAsync();
+            return Results.Content(payload, "application/json", statusCode: (int)response.StatusCode);
         });
 
-        app.MapPost("/chat", async (MessageBody body, HttpContext http, EisenbergDb db, FoundryChatClient chat, DocumentLookup documents, CancellationToken cancellationToken) =>
+        app.MapPost("/chat", async (MessageBody body, HttpContext http, FillDb db, FoundryChatClient chat, DocumentLookup documents, IHttpClientFactory httpFactory, IConfiguration configuration, CancellationToken cancellationToken) =>
         {
             if (!Auth.IsUser(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var user = Auth.Current(http);
@@ -126,8 +117,7 @@ static class ExtensionEndpoints
             var organizationIds = user.Memberships.Select(membership => membership.OrganizationId).ToArray();
             var hits = await documents.SearchAsync(organizationIds, message, cancellationToken);
             var reply = await chat.ReplyAsync(message, hits, cancellationToken);
-            Usage.Record(db, "chat", organizationIds.Length == 1 ? organizationIds[0] : null, user.Id);
-            await db.SaveChangesAsync(cancellationToken);
+            await RecordUsageAsync(http, httpFactory, configuration, "chat", organizationIds.Length == 1 ? organizationIds[0] : null);
             return Results.Json(new
             {
                 reply,
@@ -135,7 +125,7 @@ static class ExtensionEndpoints
             });
         });
 
-        app.MapPost("/computer-use", async (ComputerUseBody body, HttpContext http, EisenbergDb db, FoundryChatClient chat, CancellationToken cancellationToken) =>
+        app.MapPost("/computer-use", async (ComputerUseBody body, HttpContext http, FillDb db, FoundryChatClient chat, IHttpClientFactory httpFactory, IConfiguration configuration, CancellationToken cancellationToken) =>
         {
             if (!Auth.IsUser(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             if (!RequestLimits.Allow($"computer-use:{Auth.Current(http).Id}", 40, TimeSpan.FromMinutes(10)))
@@ -143,13 +133,19 @@ static class ExtensionEndpoints
             if (string.IsNullOrWhiteSpace(body.Screenshot) || string.IsNullOrWhiteSpace(body.PageLabel))
                 return Results.BadRequest("A screenshot and the text of the control are required.");
             var point = await chat.PointAsync(body.Screenshot, body.PageLabel, body.MediaType, cancellationToken);
-            Usage.Record(db, "computer-use", null, Auth.Current(http).Id);
-            await db.SaveChangesAsync(cancellationToken);
+            await RecordUsageAsync(http, httpFactory, configuration, "computer-use", null);
             return point is null ? Results.Json(new { found = false }) : Results.Json(new { found = true, x = point.Value.X, y = point.Value.Y });
         });
     }
 
     private static string Limit(string text, int length) => text.Length > length ? text[..length] : text;
+
+    private static async Task RecordUsageAsync(HttpContext http, IHttpClientFactory httpFactory, IConfiguration configuration, string kind, Guid? organizationId)
+    {
+        using var content = JsonContent.Create(new { kind, organizationId });
+        using var response = await Peer.SendAsync(http, httpFactory, HttpMethod.Post, Peer.Url(configuration, "ACTIVITY_URL", "http://activity:5106"), "/internal/usage", content);
+        response.EnsureSuccessStatusCode();
+    }
 }
 
 sealed class FoundryChatClient(IConfiguration configuration, HttpClient http, ILogger<FoundryChatClient> logger)

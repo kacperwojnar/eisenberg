@@ -1,5 +1,6 @@
 using Eisenberg.Contracts;
 using MassTransit;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -23,7 +24,14 @@ public static class EisenbergBus
     public static IServiceCollection AddEisenbergBus(this IServiceCollection services, IConfiguration configuration,
         Action<IBusRegistrationConfigurator>? register = null,
         Action<IRiderRegistrationConfigurator>? registerRider = null,
+        Action<IRiderRegistrationContext, IKafkaFactoryConfigurator>? configureKafka = null) =>
+        AddEisenbergBus<EisenbergDb>(services, configuration, register, registerRider, configureKafka);
+
+    public static IServiceCollection AddEisenbergBus<TDb>(this IServiceCollection services, IConfiguration configuration,
+        Action<IBusRegistrationConfigurator>? register = null,
+        Action<IRiderRegistrationConfigurator>? registerRider = null,
         Action<IRiderRegistrationContext, IKafkaFactoryConfigurator>? configureKafka = null)
+        where TDb : DbContext
     {
         var url = configuration["RABBITMQ_URL"];
         if (string.IsNullOrWhiteSpace(url))
@@ -36,7 +44,7 @@ public static class EisenbergBus
             x.SetKebabCaseEndpointNameFormatter();
             // Messages published through a request's or a worker scope's IPublishEndpoint are written to
             // OutboxMessage in the same SaveChanges as the data, and a delivery service sends them on.
-            x.AddEntityFrameworkOutbox<EisenbergDb>(o =>
+            x.AddEntityFrameworkOutbox<TDb>(o =>
             {
                 o.UsePostgres();
                 o.QueryDelay = TimeSpan.FromSeconds(1);
@@ -76,7 +84,7 @@ public static class EisenbergBus
                 });
             });
         });
-        services.AddHostedService<KafkaOutboxDispatcher>();
+        services.AddHostedService<KafkaOutboxDispatcher<TDb>>();
         return services;
     }
 }

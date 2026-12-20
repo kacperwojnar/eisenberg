@@ -1,8 +1,8 @@
 using Eisenberg.Host;
 
-var builder = ServiceHost.Create(args, "The identity service", "IDENTITY_DATABASE_URL", "ADMIN_EMAILS");
+var builder = ServiceHost.Create<Eisenberg.Data.IdentityDb>(args, "The identity service", "IDENTITY_DATABASE_URL", "ADMIN_EMAILS", "DOCUMENTS_URL");
 var app = builder.Build();
-await ServiceHost.UsePipelineAsync(app, seed: true);
+await ServiceHost.UsePipelineAsync<Eisenberg.Data.IdentityDb>(app, seed: true);
 app.MapGet("/auth", (IConfiguration config) =>
     Results.Json(new { tenantId = config["ENTRA_TENANT_ID"], clientId = config["ENTRA_API_CLIENT_ID"] }));
 app.MapGet("/me", (HttpContext http) =>

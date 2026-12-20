@@ -120,7 +120,7 @@ A settings report is a separate thing. The user can read each organization's set
 
 `api` is the only public HTTP door. It routes each call to `identity`, `documents`, `records`, `fill`, `forms` or `activity`. Background work is split into four worker roles: `documents`, `interpretation`, `records` and `process`. None of them has a public site. The website is a container, but it is not a service: nothing calls it to do work. The extension is not a container at all. RabbitMQ carries commands. Kafka carries domain events.
 
-`data` is the class library the services reference. It is not deployed alone. PostgreSQL is still one database, split into schemas: `identity`, `documents`, `forms`, `records`, `fill`, `activity` and `messaging`. Each HTTP service can take its own connection string and falls back to `DATABASE_URL`. Sign-in is checked by `identity`. The other HTTP services ask `identity` who the caller is, and `documents` and `fill` ask `records` for records instead of reading those tables.
+`data` is the class library the services reference. It is not deployed alone. PostgreSQL is still one database, split into schemas: `identity`, `documents`, `forms`, `records`, `fill`, `activity` and `messaging`. Each HTTP service opens only its own schema. A name, a publication, a record or a file that belongs to another service is read over HTTP. Sign-in is checked by `identity`.
 
 ```mermaid
 flowchart LR

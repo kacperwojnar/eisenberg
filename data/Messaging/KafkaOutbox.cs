@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Eisenberg.Contracts;
+using Microsoft.EntityFrameworkCore;
 
 namespace Eisenberg.Data;
 
@@ -24,7 +25,7 @@ public sealed class ProcessedKafkaEvent
 
 public static class KafkaOutbox
 {
-    public static KafkaOutboxMessage Enqueue(EisenbergDb db, string topic, string key, string type, object payload)
+    public static KafkaOutboxMessage Enqueue(DbContext db, string topic, string key, string type, object payload)
     {
         var row = new KafkaOutboxMessage
         {
@@ -35,7 +36,7 @@ public static class KafkaOutbox
             PayloadJson = JsonSerializer.Serialize(payload),
             CreatedAt = DateTimeOffset.UtcNow
         };
-        db.KafkaOutbox.Add(row);
+        db.Set<KafkaOutboxMessage>().Add(row);
         return row;
     }
 

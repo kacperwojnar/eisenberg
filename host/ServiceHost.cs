@@ -14,7 +14,8 @@ namespace Eisenberg.Host;
 /// <summary>The HTTP pipeline every service shares: settings, database, bus, sign-in, health and errors.</summary>
 public static class ServiceHost
 {
-    public static WebApplicationBuilder Create(string[] args, string name, string databaseVariable, params string[] required)
+    public static WebApplicationBuilder Create<TDb>(string[] args, string name, string databaseVariable, params string[] required)
+        where TDb : DbContext
     {
         var builder = WebApplication.CreateBuilder(args);
         builder.Configuration.AddEnvironmentVariables();
@@ -23,10 +24,11 @@ public static class ServiceHost
         builder.Services.AddOpenTelemetry().UseAzureMonitor();
         var database = builder.Configuration[databaseVariable];
         if (string.IsNullOrWhiteSpace(database)) database = builder.Configuration["DATABASE_URL"];
-        builder.Services.AddDbContext<EisenbergDb>(options =>
-            options.UseNpgsql(ConnectionStrings.ToNpgsql(database!)));
+        var connection = ConnectionStrings.ToNpgsql(database!);
+        builder.Services.AddDbContext<EisenbergDb>(options => options.UseNpgsql(connection));
+        builder.Services.AddDbContext<TDb>(options => options.UseNpgsql(connection));
         builder.Services.AddHttpClient();
-        builder.Services.AddEisenbergBus(builder.Configuration);
+        builder.Services.AddEisenbergBus<TDb>(builder.Configuration);
         var webOrigin = builder.Configuration["WEB_ORIGIN"]!.Trim().TrimEnd('/');
         builder.Services.AddCors(options =>
         {
@@ -40,7 +42,8 @@ public static class ServiceHost
         return builder;
     }
 
-    public static async Task UsePipelineAsync(WebApplication app, bool seed, bool directory = true)
+    public static async Task UsePipelineAsync<TDb>(WebApplication app, bool seed, bool directory = true)
+        where TDb : DbContext
     {
         app.UseExceptionHandler(errors => errors.Run(async context =>
         {
@@ -76,7 +79,7 @@ public static class ServiceHost
             await scope.ServiceProvider.GetRequiredService<EisenbergDb>().Database.MigrateAsync();
         }
         app.UseEisenbergAuth(directory);
-        app.MapGet("/health", async (EisenbergDb db, IConfiguration configuration, CancellationToken cancellationToken) =>
+        app.MapGet("/health", async (TDb db, IConfiguration configuration, CancellationToken cancellationToken) =>
         {
             var health = await ServiceHealth.CheckAsync(db, configuration["KAFKA_BOOTSTRAP"], cancellationToken);
             return health.Ok
