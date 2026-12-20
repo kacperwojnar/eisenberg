@@ -32,6 +32,8 @@ if (WorkerRole.Runs(role, WorkerRole.Records))
 if (WorkerRole.Runs(role, WorkerRole.Documents) || WorkerRole.Runs(role, WorkerRole.Records))
     builder.Services.AddSingleton<DocumentIndex>();
 builder.Services.AddWorkerMessaging(builder.Configuration, role);
+if (WorkerRole.Runs(role, WorkerRole.Process))
+    builder.Services.AddHostedService<Eisenberg.Worker.Process.FormDriftWatcher>();
 
 var app = builder.Build();
 

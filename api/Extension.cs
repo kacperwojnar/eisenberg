@@ -77,7 +77,7 @@ static class ExtensionEndpoints
             return Results.Json(new { duplicate = false });
         });
 
-        app.MapPost("/chat", async (MessageBody body, HttpContext http, FoundryChatClient chat, DocumentLookup documents, CancellationToken cancellationToken) =>
+        app.MapPost("/chat", async (MessageBody body, HttpContext http, EisenbergDb db, FoundryChatClient chat, DocumentLookup documents, CancellationToken cancellationToken) =>
         {
             if (!Auth.IsUser(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var user = Auth.Current(http);
@@ -89,6 +89,8 @@ static class ExtensionEndpoints
             var organizationIds = user.Memberships.Select(membership => membership.OrganizationId).ToArray();
             var hits = await documents.SearchAsync(organizationIds, message, cancellationToken);
             var reply = await chat.ReplyAsync(message, hits, cancellationToken);
+            Usage.Record(db, "chat", organizationIds.Length == 1 ? organizationIds[0] : null, user.Id);
+            await db.SaveChangesAsync(cancellationToken);
             return Results.Json(new
             {
                 reply,
@@ -96,7 +98,7 @@ static class ExtensionEndpoints
             });
         });
 
-        app.MapPost("/computer-use", async (ComputerUseBody body, HttpContext http, FoundryChatClient chat, CancellationToken cancellationToken) =>
+        app.MapPost("/computer-use", async (ComputerUseBody body, HttpContext http, EisenbergDb db, FoundryChatClient chat, CancellationToken cancellationToken) =>
         {
             if (!Auth.IsUser(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             if (!RequestLimits.Allow($"computer-use:{Auth.Current(http).Id}", 40, TimeSpan.FromMinutes(10)))
@@ -104,6 +106,8 @@ static class ExtensionEndpoints
             if (string.IsNullOrWhiteSpace(body.Screenshot) || string.IsNullOrWhiteSpace(body.PageLabel))
                 return Results.BadRequest("A screenshot and the text of the control are required.");
             var point = await chat.PointAsync(body.Screenshot, body.PageLabel, body.MediaType, cancellationToken);
+            Usage.Record(db, "computer-use", null, Auth.Current(http).Id);
+            await db.SaveChangesAsync(cancellationToken);
             return point is null ? Results.Json(new { found = false }) : Results.Json(new { found = true, x = point.Value.X, y = point.Value.Y });
         });
     }
