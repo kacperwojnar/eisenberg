@@ -20,7 +20,7 @@ These are the choices made where the product plan left a question open. Each one
 
 9. One interpretation run stops at 400 actions, 60 minutes, or 60 options tried on one control. Those are the values of `INTERPRETATION_MAX_ACTIONS`, `INTERPRETATION_MAX_MINUTES`, and `INTERPRETATION_MAX_SWEEP_OPTIONS` when the variables are empty.
 
-10. A user is created with one or more organizations. Further organizations are added from that user's row. Membership is not removed in this version.
+10. A user is created with one or more organizations. Further organizations are added from that user's row. An admin can remove a membership and can disable an account. A disabled account cannot sign in. The last enabled admin cannot be disabled. This replaces the earlier rule that membership was not removed.
 
 11. The website is two panels. Admin covers organizations, users, forms, reports, and document reading. User covers documents, records, filled forms, and settings. The extension is the fill tool for a saved record.
 
@@ -54,7 +54,7 @@ These are the choices made where the product plan left a question open. Each one
 
 26. Delayed events and events with several listeners. A run that starts waiting for sign-in schedules a deadline 15 minutes ahead. When the deadline arrives and nobody has signed in, one listener removes the live view link and another posts an admin notice. The scheduler cannot cancel a message, so a late deadline is ignored when the run has moved on. A rebuild publishes `OrganizationRecordsRebuilt`. One listener adds a row to the records change feed (`/records-changes`), which the records page and the extension poll to refresh, and another writes the audit log. A failed Content Understanding read is tried again after `FILE_READ_RETRY_MINUTES` (60 by default), 3 attempts in all, and the file's status sentence says when. Admin notices appear on the overview page until they are dismissed.
 
-27. Every record build runs through `organization-records-rebuild-requested`, one at a time. Reading a file, deleting one, and publishing a model all publish one rebuild request per form published to the organization; none of them writes records itself. Before this, two uploads in the same organization could replace the same records side by side and leave duplicates. The worker runs as one replica.
+27. Every record build runs through `organization-records-rebuild-requested`. Reading a file and deleting one publish a Kafka fact; the records worker turns that fact into one rebuild request per form published to the organization. Publishing a model still writes the rebuild requests with the publication. A rebuild takes a Postgres advisory lock for that organization and model, so two builds of the same records never run side by side, and two organizations can rebuild at the same time. This replaces the earlier rule that every rebuild ran one at a time on one worker replica.
 
 28. Deleting a file publishes `file-deleted` together with removing the row. The worker removes that file's fragments from Qdrant and rebuilds the organization's records without it. Reading a file again replaces its fragments: the old points of the file are removed before the new ones are written. Point ids are derived from the file id and the fragment number.
 
@@ -78,4 +78,18 @@ These are the choices made where the product plan left a question open. Each one
 
 38. The schema is EF Core migrations in `data/Migrations`, applied by whichever of the API and the worker starts first, under EF Core's migration lock. This replaces the start-up script of decision 36.
 
-39. The first deployment is one server: Docker Compose runs Caddy, the website, the API, the worker, and RabbitMQ with the delayed-message plugin on a volume. One host name serves the website and, under `/api`, the API. Postgres stays on Neon, documents on Blob Storage, and the index on Qdrant Cloud. Logs and metrics go to Application Insights.
+39. The first deployment is one server: Docker Compose runs Caddy, the website, the API, the worker roles, RabbitMQ with the delayed-message plugin, and Kafka. One host name serves the website and, under `/api`, the API. Postgres stays on Neon, documents on Blob Storage, and the index on Qdrant Cloud. Logs and metrics go to Application Insights.
+
+40. RabbitMQ stays the command bus: uploads, interpretation requests, the reinterpretation saga, delayed retries and rebuild commands. Kafka is the domain event log. Topics are `eisenberg.documents`, `eisenberg.forms`, `eisenberg.records` and `eisenberg.interpretation`. A fact is written to `KafkaOutbox` in the same save as the change that caused it, and a dispatcher produces it to Kafka. Consumers store the event id in `ProcessedKafkaEvents` and ignore a second delivery. `KAFKA_BOOTSTRAP` is required.
+
+41. The worker image runs one role, chosen by `WORKER_ROLE`: `documents`, `interpretation`, `records` or `process`. Empty or `all` still runs every role in one process. Compose starts one container per role, and each container receives only the settings that role uses. A long interpretation no longer shares a process with document reading.
+
+42. While an organization's readings fit in 120 000 characters, Haiku still receives the whole set. Past that budget the records worker searches Qdrant for the fragments closest to the model and builds the records from those fragments. Qdrant is read, not only written.
+
+43. Archiving a form stores `ArchivedAt`, removes its publications and clears the published model. Users no longer see that form, and a new run or a publish is refused. Queued runs are still stopped by `FormArchived`.
+
+44. An upload is refused when the file is empty, larger than 25 MB, or not a PDF, image, text, CSV, DOCX or XLSX file.
+
+45. An interpretation saves its actions after every step. When the interpretation worker starts, a run that already saved actions is queued again and the new browser session repeats those actions. A run with no saved actions is still marked failed.
+
+46. `GET /health` on the API and each worker checks the database and that Kafka accepts a TCP connection.

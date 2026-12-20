@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Eisenberg.Contracts;
 using Eisenberg.Data;
@@ -59,6 +60,12 @@ sealed class Interpreter(IServiceProvider services, IConfiguration configuration
             await recorder.SetStatusAsync(RunStatus.Running, "Opening the remote browser.", null, cancellationToken);
             var mcp = new McpClient(http, new Uri(configuration["PLAYWRIGHT_MCP_URL"]!), configuration["PLAYWRIGHT_MCP_API_KEY"]!);
             session = await BrowserSession.OpenAsync(mcp, cancellationToken);
+            var savedActions = await LoadActionsAsync(db, run.Id, configuration["BLOB_CONNECTION_STRING"]!, cancellationToken);
+            if (savedActions.Count > 0)
+            {
+                await recorder.SetStatusAsync(RunStatus.Running, "Repeating the saved actions.", session.LiveViewUrl, cancellationToken);
+                await ActionReplay.ReplayAsync(session, run.Form.Address, savedActions, cancellationToken);
+            }
             await recorder.SetStatusAsync(RunStatus.Running, "Walking through the form.", session.LiveViewUrl, cancellationToken);
 
             outcome = await new AgentPass(session, agent, ledger, recorder, settings, run.Form.Address, run.Description, logger, Reopen).RunAsync(false, cancellationToken);
@@ -108,6 +115,8 @@ sealed class Interpreter(IServiceProvider services, IConfiguration configuration
                     : $"Finished with gaps ({outcome?.StoppedBecause}). Draft model {number} is ready for review.";
             }
             await bus.Publish(new InterpretationFinished(run.Id, run.FormId, run.Status == RunStatus.Finished, modelId, run.StatusText, run.Form.FillFrozenByProcessId), cancellationToken);
+            KafkaOutbox.Enqueue(db, KafkaTopics.Interpretation, run.FormId.ToString(), DomainEventTypes.InterpretationFinished,
+                new InterpretationFinishedFact(run.Id, run.FormId, run.Status == RunStatus.Finished, modelId, run.StatusText));
             await db.SaveChangesAsync(cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -132,6 +141,31 @@ sealed class Interpreter(IServiceProvider services, IConfiguration configuration
 
     private int Number(string name, int fallback) =>
         int.TryParse(configuration[name], out var value) && value > 0 ? value : fallback;
+
+    private static async Task<List<RecordedAction>> LoadActionsAsync(EisenbergDb db, Guid runId, string blob, CancellationToken cancellationToken)
+    {
+        var artifact = await db.RunArtifacts
+            .Where(item => item.RunId == runId && item.Kind == "actions")
+            .OrderByDescending(item => item.CreatedAt)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (artifact is null) return [];
+        await using var stream = await StoredFiles.OpenReadAsync(blob, artifact.StorageLocation, cancellationToken);
+        using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+        var actions = new List<RecordedAction>();
+        foreach (var item in document.RootElement.EnumerateArray())
+        {
+            var arguments = item.TryGetProperty("arguments", out var args) ? JsonNode.Parse(args.GetRawText()) as JsonObject ?? new JsonObject() : new JsonObject();
+            actions.Add(new RecordedAction(
+                item.TryGetProperty("sequence", out var sequence) ? sequence.GetInt32() : actions.Count + 1,
+                item.TryGetProperty("tool", out var tool) ? tool.GetString() ?? "" : "",
+                arguments,
+                item.TryGetProperty("stateBefore", out var before) ? before.GetInt32() : -1,
+                item.TryGetProperty("stateAfter", out var after) ? after.GetInt32() : -1,
+                item.TryGetProperty("controlKey", out var key) && key.ValueKind == JsonValueKind.String ? key.GetString() : null,
+                item.TryGetProperty("value", out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null));
+        }
+        return actions;
+    }
 }
 
 /// <summary>
@@ -171,7 +205,11 @@ sealed class RunRecorder(EisenbergDb db, IPublishEndpoint bus, InterpretationRun
             ["stateAfter"] = action.StateAfter
         }).ToArray());
         var path = await StoreAsync("actions.json", System.Text.Encoding.UTF8.GetBytes(actions.ToJsonString()), cancellationToken);
-        db.RunArtifacts.Add(Artifact(++_sequence, "actions", "Recorded actions", path, "application/json"));
+        var existing = await db.RunArtifacts.SingleOrDefaultAsync(artifact => artifact.RunId == run.Id && artifact.Kind == "actions", cancellationToken);
+        if (existing is null)
+            db.RunArtifacts.Add(Artifact(++_sequence, "actions", "Recorded actions", path, "application/json"));
+        else
+            existing.StorageLocation = path;
         await db.SaveChangesAsync(cancellationToken);
     }
 

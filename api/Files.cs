@@ -7,6 +7,23 @@ using Microsoft.EntityFrameworkCore;
 /// <summary>A user's own documents: list, upload, read, delete. A user never sees another user's files.</summary>
 static class FileEndpoints
 {
+    private const long MaxUploadBytes = 25 * 1024 * 1024;
+
+    private static readonly HashSet<string> AllowedExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".pdf", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".txt", ".csv", ".docx", ".xlsx"
+    };
+
+    private static bool AllowedUpload(string fileName, string? contentType)
+    {
+        var extension = Path.GetExtension(fileName);
+        if (AllowedExtensions.Contains(extension)) return true;
+        return contentType is "application/pdf" or "text/plain" or "text/csv"
+            or "image/png" or "image/jpeg" or "image/webp" or "image/tiff"
+            or "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            or "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    }
+
     public static void MapFiles(this WebApplication app)
     {
         app.MapGet("/files", async (Guid? organizationId, HttpContext http, EisenbergDb db) =>
@@ -60,6 +77,9 @@ static class FileEndpoints
             var uploaded = form.Files.FirstOrDefault();
             if (uploaded is null) return Results.BadRequest("A file is required.");
             if (uploaded.Length == 0) return Results.BadRequest("The file is empty.");
+            if (uploaded.Length > MaxUploadBytes) return Results.BadRequest("The file is larger than 25 MB.");
+            if (!AllowedUpload(uploaded.FileName, uploaded.ContentType))
+                return Results.BadRequest("Upload a PDF, an image, or a text document.");
 
             // Some browsers send a full client path; only the name is kept.
             var name = Path.GetFileName(uploaded.FileName.Replace('\\', '/').Split('/').Last()).Trim();

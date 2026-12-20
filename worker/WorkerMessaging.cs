@@ -1,3 +1,4 @@
+using Eisenberg.Contracts;
 using Eisenberg.Data;
 using Eisenberg.Data.Messaging;
 using Eisenberg.Worker.Documents;
@@ -9,7 +10,7 @@ using MassTransit;
 
 namespace Eisenberg.Worker;
 
-/// <summary>Every consumer and the reinterpretation saga the worker hosts, and how their endpoints behave.</summary>
+/// <summary>Every consumer and the reinterpretation saga this process hosts, and how their endpoints behave.</summary>
 static class WorkerMessaging
 {
     public const string FileUploadedQueue = "file-uploaded";
@@ -24,10 +25,13 @@ static class WorkerMessaging
     // run is claimed only while it is still queued.
     private static readonly HashSet<string> Direct = [FileUploadedQueue, InterpretationQueue];
 
-    public static IServiceCollection AddWorkerMessaging(this IServiceCollection services, IConfiguration configuration)
+    public static IServiceCollection AddWorkerMessaging(this IServiceCollection services, IConfiguration configuration, string role)
     {
-        services.AddSingleton<InterpretationRunner>();
-        services.AddHostedService(provider => provider.GetRequiredService<InterpretationRunner>());
+        if (WorkerRole.Runs(role, WorkerRole.Interpretation))
+        {
+            services.AddSingleton<InterpretationRunner>();
+            services.AddHostedService(provider => provider.GetRequiredService<InterpretationRunner>());
+        }
         services.AddSingleton(Timeouts(configuration));
 
         services.AddEisenbergBus(configuration, x =>
@@ -42,47 +46,82 @@ static class WorkerMessaging
                     endpoint.UseEntityFrameworkOutbox<EisenbergDb>(context);
             });
 
-            // A few files are read at once; Content Understanding is slow but should not be flooded.
-            x.AddConsumer<FileUploadedConsumer>().Endpoint(e =>
+            if (WorkerRole.Runs(role, WorkerRole.Documents))
             {
-                e.Name = FileUploadedQueue;
-                e.ConcurrentMessageLimit = 4;
-            });
-            x.AddConsumer<FileDeletedConsumer>().Endpoint(e => e.Name = FileDeletedQueue);
-            x.AddConsumer<FormArchivedConsumer>().Endpoint(e => e.Name = FormArchivedQueue);
-            x.AddConsumer<InterpretationConsumer>().Endpoint(e =>
-            {
-                e.Name = InterpretationQueue;
-                e.ConcurrentMessageLimit = 1;
-            });
-            // Every record build goes through this queue, one at a time, so two builds never replace the
-            // same organization's records side by side. Run one worker replica (see infra/k8s).
-            x.AddConsumer<RecordsRebuildConsumer>().Endpoint(e =>
-            {
-                e.Name = RebuildQueue;
-                e.ConcurrentMessageLimit = 1;
-            });
-            x.AddConsumer<RecordsRebuildFaultConsumer>();
-
-            // One fact, several listeners: each consumer below gets its own queue bound to the event.
-            x.AddConsumer<RecordsChangeFeed>();
-            x.AddConsumer<RecordsAudit>();
-            x.AddConsumer<SignInDeadlineScheduler>();
-            x.AddConsumer<LiveViewCloser>();
-            x.AddConsumer<SignInDeadlineNotifier>();
-            x.AddConsumer<AdminNoticeConsumer>();
-
-            x.AddConsumer<ProposeMigrationConsumer>();
-            x.AddConsumer<ApplyReinterpretationConsumer>();
-            x.AddConsumer<UnfreezeFormFillConsumer>();
-            x.AddSagaStateMachine<ReinterpretationStateMachine, ReinterpretationState>()
-                .EntityFrameworkRepository(r =>
+                // A few files are read at once; Content Understanding is slow but should not be flooded.
+                x.AddConsumer<FileUploadedConsumer>().Endpoint(e =>
                 {
-                    r.ConcurrencyMode = ConcurrencyMode.Pessimistic;
-                    r.ExistingDbContext<EisenbergDb>();
-                    r.UsePostgres();
-                })
-                .Endpoint(e => e.Name = ReinterpretationQueue);
+                    e.Name = FileUploadedQueue;
+                    e.ConcurrentMessageLimit = 4;
+                });
+                x.AddConsumer<FileDeletedConsumer>().Endpoint(e => e.Name = FileDeletedQueue);
+            }
+
+            if (WorkerRole.Runs(role, WorkerRole.Interpretation))
+            {
+                x.AddConsumer<InterpretationConsumer>().Endpoint(e =>
+                {
+                    e.Name = InterpretationQueue;
+                    e.ConcurrentMessageLimit = 1;
+                });
+                x.AddConsumer<SignInDeadlineScheduler>();
+                x.AddConsumer<LiveViewCloser>();
+                x.AddConsumer<SignInDeadlineNotifier>();
+            }
+
+            if (WorkerRole.Runs(role, WorkerRole.Records))
+            {
+                // Different organizations rebuild side by side. The same organization and model still
+                // take a Postgres advisory lock, so two builds never replace the same records together.
+                x.AddConsumer<RecordsRebuildConsumer>().Endpoint(e =>
+                {
+                    e.Name = RebuildQueue;
+                    e.ConcurrentMessageLimit = 4;
+                });
+                x.AddConsumer<RecordsRebuildFaultConsumer>();
+            }
+
+            if (WorkerRole.Runs(role, WorkerRole.Process))
+            {
+                x.AddConsumer<FormArchivedConsumer>().Endpoint(e => e.Name = FormArchivedQueue);
+                x.AddConsumer<AdminNoticeConsumer>();
+                x.AddConsumer<ProposeMigrationConsumer>();
+                x.AddConsumer<ApplyReinterpretationConsumer>();
+                x.AddConsumer<UnfreezeFormFillConsumer>();
+                x.AddSagaStateMachine<ReinterpretationStateMachine, ReinterpretationState>()
+                    .EntityFrameworkRepository(r =>
+                    {
+                        r.ConcurrencyMode = ConcurrencyMode.Pessimistic;
+                        r.ExistingDbContext<EisenbergDb>();
+                        r.UsePostgres();
+                    })
+                    .Endpoint(e => e.Name = ReinterpretationQueue);
+            }
+        }, rider =>
+        {
+            if (WorkerRole.Runs(role, WorkerRole.Records))
+                rider.AddConsumer<DocumentEventConsumer>();
+            if (WorkerRole.Runs(role, WorkerRole.Process))
+            {
+                rider.AddConsumer<RecordsEventConsumer>();
+                rider.AddConsumer<FormsEventConsumer>();
+            }
+        }, (context, kafka) =>
+        {
+            if (WorkerRole.Runs(role, WorkerRole.Records))
+            {
+                kafka.TopicEndpoint<string, DomainEvent>(KafkaTopics.Documents, "eisenberg-records", endpoint =>
+                    endpoint.ConfigureConsumer<DocumentEventConsumer>(context));
+            }
+            if (WorkerRole.Runs(role, WorkerRole.Process))
+            {
+                kafka.TopicEndpoint<string, DomainEvent>(KafkaTopics.Records, "eisenberg-notify", endpoint =>
+                    endpoint.ConfigureConsumer<RecordsEventConsumer>(context));
+                kafka.TopicEndpoint<string, DomainEvent>(KafkaTopics.Forms, "eisenberg-forms", endpoint =>
+                    endpoint.ConfigureConsumer<FormsEventConsumer>(context));
+                kafka.TopicEndpoint<string, DomainEvent>(KafkaTopics.Interpretation, "eisenberg-interpretation", endpoint =>
+                    endpoint.ConfigureConsumer<FormsEventConsumer>(context));
+            }
         });
         return services;
     }

@@ -26,9 +26,10 @@ sealed class InterpretationConsumer(EisenbergDb db, InterpretationRunner runner)
 }
 
 /// <summary>
-/// Runs interpretations one at a time, outside the message handler. On start it fails runs that a
-/// stopped worker left half done (and says so on the bus, so a waiting process can compensate),
-/// and re-queues runs still marked queued.
+/// Runs interpretations one at a time, outside the message handler. On start it re-queues a run that
+/// a stopped worker left half done when that run already saved its actions, so the next pass can
+/// repeat them. A run with no saved actions is failed, and a waiting process can compensate.
+/// Runs still marked queued are published again.
 /// </summary>
 sealed class InterpretationRunner(IServiceProvider services, Interpreter interpreter, ILogger<InterpretationRunner> logger) : BackgroundService
 {
@@ -80,8 +81,19 @@ sealed class InterpretationRunner(IServiceProvider services, Interpreter interpr
             .ToListAsync(cancellationToken);
         var interruptedForms = interrupted.Select(r => r.FormId).Distinct().ToArray();
         var holders = await db.Forms.Where(f => interruptedForms.Contains(f.Id)).ToDictionaryAsync(f => f.Id, f => f.FillFrozenByProcessId, cancellationToken);
+        var resumed = 0;
         foreach (var run in interrupted)
         {
+            var saved = await db.RunArtifacts.AnyAsync(artifact => artifact.RunId == run.Id && artifact.Kind == "actions", cancellationToken);
+            if (saved)
+            {
+                run.Status = RunStatus.Queued;
+                run.StatusText = "The worker stopped during the run. The saved actions will be repeated.";
+                run.FinishedAt = null;
+                run.LiveViewUrl = null;
+                resumed++;
+                continue;
+            }
             run.Status = RunStatus.Failed;
             run.StatusText = "The worker stopped during the run.";
             run.FinishedAt = DateTimeOffset.UtcNow;
@@ -92,6 +104,6 @@ sealed class InterpretationRunner(IServiceProvider services, Interpreter interpr
             await bus.Publish(new InterpretationRequested(id), cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
         if (interrupted.Count > 0 || queued.Count > 0)
-            logger.LogInformation("Failed {Interrupted} interrupted runs and re-queued {Queued} queued runs.", interrupted.Count, queued.Count);
+            logger.LogInformation("Resumed {Resumed} interrupted runs, failed {Failed} with no saved actions, and re-queued {Queued} queued runs.", resumed, interrupted.Count - resumed, queued.Count);
     }
 }

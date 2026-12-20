@@ -16,6 +16,7 @@ interface IRunRecorder
     Task SetStatusAsync(string status, string text, string? liveViewUrl, CancellationToken cancellationToken);
     Task<bool> WaitForSignInAsync(TimeSpan timeout, CancellationToken cancellationToken);
     Task CountsAsync(int actions, int states, CancellationToken cancellationToken);
+    Task SaveActionsAsync(Ledger ledger, CancellationToken cancellationToken);
 }
 
 sealed class AgentPass(
@@ -495,6 +496,7 @@ sealed class AgentPass(
         var screenshot = _fingerprints.Add(state.Fingerprint) ? await browser.ScreenshotAsync(cancellationToken) : null;
         await recorder.OnStateAsync(state, screenshot, cancellationToken);
         await recorder.CountsAsync(ledger.Actions.Count, ledger.States.Count, cancellationToken);
+        await recorder.SaveActionsAsync(ledger, cancellationToken);
         return diff;
     }
 

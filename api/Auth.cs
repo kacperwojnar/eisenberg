@@ -49,6 +49,11 @@ static class Auth
             await Refuse(context, StatusCodes.Status403Forbidden, "This account is not a user of eisenberg. Ask an admin to add it.");
             return;
         }
+        if (user.Disabled)
+        {
+            await Refuse(context, StatusCodes.Status403Forbidden, "This account is disabled. Ask an admin to enable it.");
+            return;
+        }
         context.Items["user"] = user;
         await next();
     });

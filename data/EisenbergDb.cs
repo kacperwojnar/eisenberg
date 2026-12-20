@@ -26,6 +26,8 @@ public sealed class EisenbergDb(DbContextOptions<EisenbergDb> options) : DbConte
     public DbSet<AdminNoticeRow> AdminNotices => Set<AdminNoticeRow>();
     public DbSet<RecordsChange> RecordsChanges => Set<RecordsChange>();
     public DbSet<AuditEntry> AuditEntries => Set<AuditEntry>();
+    public DbSet<KafkaOutboxMessage> KafkaOutbox => Set<KafkaOutboxMessage>();
+    public DbSet<ProcessedKafkaEvent> ProcessedKafkaEvents => Set<ProcessedKafkaEvent>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -87,6 +89,11 @@ public sealed class EisenbergDb(DbContextOptions<EisenbergDb> options) : DbConte
         modelBuilder.Entity<AdminNoticeRow>().HasIndex(n => n.CreatedAt);
         modelBuilder.Entity<RecordsChange>().HasIndex(c => new { c.OrganizationId, c.Id });
         modelBuilder.Entity<AuditEntry>().HasIndex(a => a.At);
+        modelBuilder.Entity<KafkaOutboxMessage>().ToTable("KafkaOutbox");
+        modelBuilder.Entity<KafkaOutboxMessage>().Property(m => m.PayloadJson).HasColumnType("jsonb");
+        modelBuilder.Entity<KafkaOutboxMessage>().HasIndex(m => m.PublishedAt);
+        modelBuilder.Entity<ProcessedKafkaEvent>().ToTable("ProcessedKafkaEvents");
+        modelBuilder.Entity<FormDefinition>().HasIndex(f => f.ArchivedAt);
     }
 }
 

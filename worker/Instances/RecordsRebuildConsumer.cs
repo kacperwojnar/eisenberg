@@ -25,21 +25,34 @@ sealed class RecordsRebuildConsumer(EisenbergDb db, InstanceBuilder instances, I
             return;
         }
 
-        var publishedModelId = await db.Forms.Where(f => f.Id == request.FormId).Select(f => f.PublishedModelId).SingleOrDefaultAsync(cancellationToken);
+        var form = await db.Forms.Where(f => f.Id == request.FormId).Select(f => new { f.PublishedModelId, f.ArchivedAt }).SingleOrDefaultAsync(cancellationToken);
         var receives = await db.FormPublications.AnyAsync(p => p.FormId == request.FormId && p.OrganizationId == request.OrganizationId, cancellationToken);
-        var stale = Rebuilds.IsStale(request, publishedModelId, receives);
+        var stale = form?.ArchivedAt is not null || Rebuilds.IsStale(request, form?.PublishedModelId, receives);
 
-        var count = 0;
-        if (!stale)
+        // The lock is held on this connection for the whole build. EF must not return the connection
+        // to the pool between the lock and the unlock.
+        await db.Database.OpenConnectionAsync(cancellationToken);
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_lock({RebuildLock.Key(request.OrganizationId, request.ModelId)})", cancellationToken);
+        try
         {
-            await instances.StageRebuildAsync(db, request.OrganizationId, request.ModelId, cancellationToken);
-            count = InstanceBuilder.Staged(db, request.OrganizationId, request.ModelId);
+            var count = 0;
+            if (!stale)
+            {
+                await instances.StageRebuildAsync(db, request.OrganizationId, request.ModelId, cancellationToken);
+                count = InstanceBuilder.Staged(db, request.OrganizationId, request.ModelId);
+            }
+            var status = stale ? RebuildStatus.Skipped : RebuildStatus.Done;
+            RecordsRebuildFaultConsumer.Record(db, earlier, request, status, null);
+            KafkaOutbox.Enqueue(db, KafkaTopics.Records, request.OrganizationId.ToString(), DomainEventTypes.RecordsRebuilt,
+                new RecordsRebuiltFact(request.RequestId, request.OrganizationId, request.FormId, request.ModelId, status, count));
+            await db.SaveChangesAsync(cancellationToken);
+            logger.LogInformation("Rebuild {RequestId} for organization {OrganizationId}: {Status}, {Count} records", request.RequestId, request.OrganizationId, status, count);
         }
-        var status = stale ? RebuildStatus.Skipped : RebuildStatus.Done;
-        RecordsRebuildFaultConsumer.Record(db, earlier, request, status, null);
-        await context.Publish(new OrganizationRecordsRebuilt(request.RequestId, request.OrganizationId, request.FormId, request.ModelId, status, count), cancellationToken);
-        await db.SaveChangesAsync(cancellationToken);
-        logger.LogInformation("Rebuild {RequestId} for organization {OrganizationId}: {Status}, {Count} records", request.RequestId, request.OrganizationId, status, count);
+        finally
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_unlock({RebuildLock.Key(request.OrganizationId, request.ModelId)})", CancellationToken.None);
+            await db.Database.CloseConnectionAsync();
+        }
     }
 }
 

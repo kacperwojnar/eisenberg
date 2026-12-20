@@ -13,6 +13,7 @@ public sealed class AppUser
     public Guid Id { get; set; }
     public string Email { get; set; } = "";
     public string Role { get; set; } = "user";
+    public bool Disabled { get; set; }
     public bool? ContentUnderstandingEnabled { get; set; }
     public List<Membership> Memberships { get; set; } = [];
 }
@@ -86,6 +87,8 @@ public sealed class FormDefinition
     public string Description { get; set; } = "";
     public DateTimeOffset CreatedAt { get; set; }
     public Guid? PublishedModelId { get; set; }
+    /// <summary>Set when the admin archives the form. An archived form is not published and cannot be filled.</summary>
+    public DateTimeOffset? ArchivedAt { get; set; }
     /// <summary>Set while a reinterpretation process holds the form. See <see cref="FreezeMode"/>.</summary>
     public Guid? FillFrozenByProcessId { get; set; }
     public DateTimeOffset? FillFrozenAt { get; set; }

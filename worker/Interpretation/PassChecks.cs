@@ -7,7 +7,7 @@ static class ActionReplay
     public static async Task ReplayAsync(BrowserSession session, string address, IReadOnlyList<RecordedAction> actions, CancellationToken cancellationToken)
     {
         await session.CallAsync("browser_navigate", new JsonObject { ["url"] = address }, cancellationToken);
-        foreach (var action in actions.Take(40))
+        foreach (var action in actions)
         {
             if (action.Tool.StartsWith("browser_", StringComparison.Ordinal))
             {
@@ -66,11 +66,12 @@ static class PassChecks
 
     private static async Task<JsonObject> FillAsync(BrowserSession session, BuiltModel built, CancellationToken cancellationToken)
     {
-        var properties = Json.Array(built.Model["types"]).SelectMany(type => Json.Array(type?["properties"])).Take(12).ToList();
+        var properties = Json.Array(built.Model["types"]).SelectMany(type => Json.Array(type?["properties"])).ToList();
         if (properties.Count == 0)
             return Check("not-run", ["The model has no properties to fill."]);
         var details = new List<string>();
         var found = 0;
+        var expected = 0;
         foreach (var property in properties)
         {
             var name = Json.Str(property?["name"]);
@@ -82,6 +83,7 @@ static class PassChecks
                 details.Add($"{name}: no selector");
                 continue;
             }
+            expected++;
             // The selector goes in as a JSON string literal; JsonValue.ToString() would drop the quotes.
             var code = $"const frame = page.frames()[{frame}] || page.mainFrame(); const target = frame.locator({JsonValue.Create(selector).ToJsonString()}).first(); const tag = await target.evaluate(element => element.tagName); const type = await target.evaluate(element => (element.getAttribute(\"type\") || \"\").toLowerCase()); if (tag === \"SELECT\") await target.selectOption({{ index: 1 }}).catch(async () => target.selectOption({{ index: 0 }})); else if (type === \"checkbox\" || type === \"radio\") await target.check({{ timeout: 3000 }}); else if (type === \"date\") await target.fill(\"2000-01-01\"); else if (type === \"number\") await target.fill(\"1\"); else await target.fill(\"test\"); return {{ ok: true }};";
             var result = await session.CallAsync("browser_run_code", new JsonObject { ["code"] = code }, cancellationToken);
@@ -95,8 +97,8 @@ static class PassChecks
         var read = await session.InventoryAsync(300, cancellationToken);
         var state = Inventory.Parse(read);
         var withValue = state.Controls.Count(control => control.HasValue);
-        var status = found > 0 && withValue > 0 ? "passed" : "failed";
-        details.Add($"{withValue} controls had a value when read back.");
+        var status = expected > 0 && found == expected && withValue > 0 ? "passed" : "failed";
+        details.Add($"{found} of {expected} properties were set. {withValue} controls had a value when read back.");
         return Check(status, details);
     }
 

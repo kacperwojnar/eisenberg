@@ -40,9 +40,10 @@ public static class Publication
                 form.PublishedModelId,
                 form.Address,
                 form.FillFrozenByProcessId,
-                form.FillFrozenMode
+                form.FillFrozenMode,
+                form.ArchivedAt
             })
-            .Where(row => row.PublishedModelId != null)
+            .Where(row => row.PublishedModelId != null && row.ArchivedAt == null)
             .ToListAsync(cancellationToken);
         return rows.Select(row => new PublishedTo(row.OrganizationId, row.FormId, row.PublishedModelId!.Value, row.Address, row.FillFrozenByProcessId, row.FillFrozenMode)).ToList();
     }

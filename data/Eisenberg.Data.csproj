@@ -15,6 +15,7 @@
     <PackageReference Include="MassTransit" Version="8.5.12" />
     <PackageReference Include="MassTransit.EntityFrameworkCore" Version="8.5.12" />
     <PackageReference Include="MassTransit.RabbitMQ" Version="8.5.12" />
+    <PackageReference Include="MassTransit.Kafka" Version="8.5.12" />
     <!-- Only for the EF design tools above, whose dependencies pull vulnerable 9.0.0 builds of these. -->
     <PackageReference Include="System.Security.Cryptography.Pkcs" Version="11.0.1" PrivateAssets="all" />
     <PackageReference Include="System.Security.Cryptography.Xml" Version="11.0.1" PrivateAssets="all" />

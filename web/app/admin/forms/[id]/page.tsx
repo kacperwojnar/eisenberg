@@ -14,6 +14,7 @@ type FormDetail = {
   address: string;
   description: string;
   publishedModelId: string | null;
+  archivedAt: string | null;
   organizationIds: string[];
   fillFrozen: { processId: string; mode: string; since: string } | null;
   runs: RunRow[];
@@ -230,6 +231,7 @@ export default function FormPage() {
         <Link href={`/admin/activity?form=${form.id}`}>Record rebuilds for this form</Link>
         {form.publishedModelId && <span className="note">Published to {organizations.filter((organization) => form.organizationIds.includes(organization.id)).map((organization) => organization.name).join(", ") || "no organization"}.</span>}
       </p>
+      {form.archivedAt && <p className="note">This form is archived. It is not published, and it cannot be filled.</p>}
       {error && <p className="failed">{error}</p>}
       {notice && <p className="note">{notice}</p>}
 
@@ -239,8 +241,8 @@ export default function FormPage() {
           <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={5} />
           <div className="row">
             <button type="submit">Save description</button>
-            <button type="button" onClick={startRun} disabled={!!form.fillFrozen || (!!run && activeStatuses.includes(run.status))}>Start a new run</button>
-            <button type="button" onClick={archive} disabled={!!form.fillFrozen}>Archive form</button>
+            <button type="button" onClick={startRun} disabled={!!form.archivedAt || !!form.fillFrozen || (!!run && activeStatuses.includes(run.status))}>Start a new run</button>
+            <button type="button" onClick={archive} disabled={!!form.archivedAt || !!form.fillFrozen}>Archive form</button>
           </div>
         </form>
       </section>

@@ -30,6 +30,7 @@ static class FormEndpoints
                     f.Description,
                     f.CreatedAt,
                     f.PublishedModelId,
+                    archivedAt = f.ArchivedAt,
                     publishedModelNumber = published.FirstOrDefault(m => m.Id == f.PublishedModelId)?.Number,
                     organizationIds = f.Publications.Select(p => p.OrganizationId),
                     organizationNames = f.Publications.Select(p => orgNames.GetValueOrDefault(p.OrganizationId)).Where(name => name is not null),
@@ -79,6 +80,7 @@ static class FormEndpoints
                 form.Description,
                 form.CreatedAt,
                 form.PublishedModelId,
+                archivedAt = form.ArchivedAt,
                 organizationIds = form.Publications.Select(p => p.OrganizationId),
                 fillFrozen = form.FillFrozenByProcessId is null ? null : new { processId = form.FillFrozenByProcessId, mode = FreezeMode.Normalize(form.FillFrozenMode), since = form.FillFrozenAt },
                 runs,
@@ -106,7 +108,14 @@ static class FormEndpoints
             if (form is null) return Results.NotFound();
             if (form.FillFrozenByProcessId is not null)
                 return Results.Conflict("The form is being reinterpreted; archive it when the process ends.");
-            await bus.Publish(new FormArchived(form.Id, DateTimeOffset.UtcNow));
+            if (form.ArchivedAt is not null) return Results.NoContent();
+            var archivedAt = DateTimeOffset.UtcNow;
+            form.ArchivedAt = archivedAt;
+            form.PublishedModelId = null;
+            var publications = await db.FormPublications.Where(p => p.FormId == form.Id).ToListAsync();
+            db.FormPublications.RemoveRange(publications);
+            await bus.Publish(new FormArchived(form.Id, archivedAt));
+            KafkaOutbox.Enqueue(db, KafkaTopics.Forms, form.Id.ToString(), DomainEventTypes.FormArchived, new FormArchivedFact(form.Id, archivedAt));
             await db.SaveChangesAsync();
             return Results.Accepted();
         });
@@ -120,6 +129,8 @@ static class FormEndpoints
                     (r.Status == RunStatus.Queued || r.Status == RunStatus.Running || r.Status == RunStatus.WaitingForSignIn ||
                      r.Status == RunStatus.BuildingModel || r.Status == RunStatus.Checking)))
                 return Results.Conflict("A run for this form is still in progress.");
+            if (form.ArchivedAt is not null)
+                return Results.Conflict("This form is archived.");
             if (form.FillFrozenByProcessId is not null)
                 return Results.Conflict("A reinterpretation process holds this form. Finish or reject it first.");
             var run = NewRun(form);
@@ -251,9 +262,12 @@ static class FormEndpoints
             var known = await db.Organizations.CountAsync(o => organizationIds.Contains(o.Id));
             if (known != organizationIds.Length) return Results.BadRequest("An organization does not exist.");
             var form = await db.Forms.Include(f => f.Publications).SingleAsync(f => f.Id == model.FormId);
+            if (form.ArchivedAt is not null)
+                return Results.Conflict("This form is archived.");
             if (form.FillFrozenByProcessId is not null)
                 return Results.Conflict("A reinterpretation process holds this form. Publish through that process.");
             Publication.Apply(db, form, model, organizationIds, DateTimeOffset.UtcNow);
+            KafkaOutbox.Enqueue(db, KafkaTopics.Forms, form.Id.ToString(), DomainEventTypes.ModelPublished, new ModelPublished(form.Id, model.Id, organizationIds));
             // The rebuild requests go to the outbox and commit with the publication, so a crash after this save cannot lose them.
             foreach (var request in Rebuilds.Requests(form.Id, model.Id, organizationIds))
                 await bus.Publish(request);

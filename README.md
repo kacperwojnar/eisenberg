@@ -118,7 +118,7 @@ A settings report is a separate thing. The user can read each organization's set
 
 ## Architecture
 
-Two services run on the server. `api` is the only HTTP door. `worker` has no public site. The website is a third container, but it is not a service: nothing calls it to do work. The extension is not a container at all.
+`api` is the only HTTP door. Background work is split into four worker roles: `documents`, `interpretation`, `records` and `process`. None of them has a public site. The website is a container, but it is not a service: nothing calls it to do work. The extension is not a container at all. RabbitMQ carries commands. Kafka carries domain events.
 
 `data` is the class library both services reference. It is not deployed alone. One PostgreSQL schema means the API can insert a file row and the worker can update that same row after reading it.
 
@@ -232,7 +232,7 @@ flowchart LR
 
 **Sonnet builds the model.** When the pass has a recorded structure, the worker calls the deployment named by `FOUNDRY_MODEL_DEPLOYMENT`. When the variable is empty, the name is `claude-sonnet-5-5`. The call contains the page structure and the admin's description. Values that were already filled in on the page are not included. Sonnet returns the types, the properties, and the choice lists. The worker checks that draft before the admin sees it.
 
-**Haiku builds the records.** After documents have been read, the worker calls the deployment named by `FOUNDRY_CHAT_DEPLOYMENT`, again `claude-haiku-5-5` when the variable is empty. The call contains the published model, its choice lists, and the readings of the whole set of documents for that organization. Haiku returns every record it can build, including which subclass each one is. This call does not go through the chat endpoint.
+**Haiku builds the records.** After documents have been read, the worker calls the deployment named by `FOUNDRY_CHAT_DEPLOYMENT`, again `claude-haiku-5-5` when the variable is empty. The call contains the published model, its choice lists, and the readings of the whole set of documents for that organization while they fit in 120 000 characters. Past that budget the records worker searches Qdrant and sends the closest fragments. Haiku returns every record it can build, including which subclass each one is. This call does not go through the chat endpoint.
 
 **Haiku serves the extension.** The API uses that same chat deployment for two smaller calls. `POST /chat` sends one message and returns the text. Only the extension may call it, and the website has no chat. When a control cannot be found in the page, the extension posts a screenshot. The API asks Haiku for a point, and the extension clicks it.
 
@@ -260,7 +260,7 @@ Every service in this table is required. The application does not create any of 
 
 ## Deploying it
 
-eisenberg runs on one server with Docker: Caddy for HTTPS, the website, the API, the worker, and RabbitMQ. Everything else is a hosted service. There is no local mode: the API and the worker refuse to start while a required setting is empty, and the error lists what is missing.
+eisenberg runs on one server with Docker: Caddy for HTTPS, the website, the API, the four worker roles, RabbitMQ and Kafka. Everything else is a hosted service. There is no local mode: the API and each worker refuse to start while a required setting is empty, and the error lists what is missing.
 
 ### What has to exist first
 
@@ -276,7 +276,7 @@ eisenberg runs on one server with Docker: Caddy for HTTPS, the website, the API,
 | Entra External ID | `ENTRA_TENANT_ID`, `ENTRA_API_CLIENT_ID`, `ADMIN_EMAILS` |
 | Application Insights | `APPLICATIONINSIGHTS_CONNECTION_STRING` |
 
-RabbitMQ is not a hosted service. It runs next to the services, built from `infra/rabbitmq/Dockerfile` with the delayed-message plugin, and keeps its queues and scheduled messages on the `rabbitmq-data` volume. Choose `RABBITMQ_USER` and `RABBITMQ_PASSWORD` yourself.
+RabbitMQ and Kafka are not hosted services. RabbitMQ is built from `infra/rabbitmq/Dockerfile` with the delayed-message plugin, and keeps its queues and scheduled messages on the `rabbitmq-data` volume. Kafka keeps its log on the `kafka-data` volume. Choose `RABBITMQ_USER` and `RABBITMQ_PASSWORD` yourself. Compose sets `KAFKA_BOOTSTRAP` to `kafka:9092`.
 
 ### Starting it
 
@@ -290,9 +290,9 @@ docker compose --env-file .env -f infra/docker-compose.yml up -d --build
 
 Caddy gets the certificate for `SITE_HOST` from Let's Encrypt on the first request. The website is `https://SITE_HOST` and the API is `https://SITE_HOST/api`. Only Caddy publishes ports. The API and the worker apply the database migrations in `data/Migrations` when they start, whichever comes first. The API then creates the admins named in `ADMIN_EMAILS`; an admin creates organizations and users on the website. A person whose email is not a user gets "This account is not a user".
 
-To update, pull and run the same command again. `GET /api/health` checks the API and its database.
+To update, pull and run the same command again. `GET /api/health` checks the API, its database and Kafka.
 
-The same three workloads are described for Kubernetes in [infra/k8s/eisenberg.yaml](infra/k8s/eisenberg.yaml), for when one server is no longer enough. The worker runs as one replica, because record rebuilds run one at a time.
+The same workloads are described for Kubernetes in [infra/k8s/eisenberg.yaml](infra/k8s/eisenberg.yaml), for when one server is no longer enough. The records worker may run more than one replica. A rebuild locks one organization and one model, so two organizations can rebuild at the same time.
 
 ### The extension
 

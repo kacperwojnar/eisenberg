@@ -10,6 +10,7 @@ type FormRow = {
   description: string;
   createdAt: string;
   publishedModelNumber: number | null;
+  archivedAt: string | null;
   organizationNames: string[];
   lastRun: { id: string; status: string; statusText: string; createdAt: string; liveViewUrl: string | null } | null;
 };
@@ -72,7 +73,7 @@ export default function FormsPage() {
                   ? <a href={row.lastRun.liveViewUrl} target="_blank" rel="noreferrer">Open the live view</a>
                   : "Not waiting"}
               </td>
-              <td>{row.publishedModelNumber ? `model ${row.publishedModelNumber}` : "no"}</td>
+              <td>{row.archivedAt ? "archived" : row.publishedModelNumber ? `model ${row.publishedModelNumber}` : "no"}</td>
             </tr>
           ))}
         </tbody>

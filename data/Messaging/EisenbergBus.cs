@@ -1,3 +1,4 @@
+using Eisenberg.Contracts;
 using MassTransit;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -5,18 +6,31 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Eisenberg.Data.Messaging;
 
 /// <summary>
-/// One MassTransit setup for api and worker: RabbitMQ, the EF Core transactional outbox on
-/// <see cref="EisenbergDb"/>, and the RabbitMQ delayed-message scheduler (the broker needs the
-/// rabbitmq_delayed_message_exchange plugin; see infra/rabbitmq).
+/// One MassTransit setup for api and worker: RabbitMQ for commands, the saga and delayed messages,
+/// the EF Core transactional outbox on <see cref="EisenbergDb"/>, and a Kafka rider for domain events.
+/// The broker needs the rabbitmq_delayed_message_exchange plugin; see infra/rabbitmq.
 /// </summary>
 public static class EisenbergBus
 {
+    public static readonly string[] Topics =
+    [
+        KafkaTopics.Documents,
+        KafkaTopics.Forms,
+        KafkaTopics.Records,
+        KafkaTopics.Interpretation
+    ];
+
     public static IServiceCollection AddEisenbergBus(this IServiceCollection services, IConfiguration configuration,
-        Action<IBusRegistrationConfigurator>? register = null)
+        Action<IBusRegistrationConfigurator>? register = null,
+        Action<IRiderRegistrationConfigurator>? registerRider = null,
+        Action<IRiderRegistrationContext, IKafkaFactoryConfigurator>? configureKafka = null)
     {
         var url = configuration["RABBITMQ_URL"];
         if (string.IsNullOrWhiteSpace(url))
             throw new InvalidOperationException("RABBITMQ_URL is required.");
+        var bootstrap = configuration["KAFKA_BOOTSTRAP"];
+        if (string.IsNullOrWhiteSpace(bootstrap))
+            throw new InvalidOperationException("KAFKA_BOOTSTRAP is required.");
         services.AddMassTransit(x =>
         {
             x.SetKebabCaseEndpointNameFormatter();
@@ -49,7 +63,20 @@ public static class EisenbergBus
                 cfg.UseDelayedMessageScheduler();
                 cfg.ConfigureEndpoints(context);
             });
+
+            x.AddRider(rider =>
+            {
+                foreach (var topic in Topics)
+                    rider.AddProducer<string, DomainEvent>(topic);
+                registerRider?.Invoke(rider);
+                rider.UsingKafka((context, kafka) =>
+                {
+                    kafka.Host(bootstrap);
+                    configureKafka?.Invoke(context, kafka);
+                });
+            });
         });
+        services.AddHostedService<KafkaOutboxDispatcher>();
         return services;
     }
 }
