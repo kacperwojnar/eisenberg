@@ -71,6 +71,7 @@ sealed class FileUploadedConsumer(EisenbergDb db, IConfiguration configuration, 
             // stays off RabbitMQ so a second documents replica cannot start the same rebuild twice
             // from two different paths.
             KafkaOutbox.Enqueue(db, KafkaTopics.Documents, file.OrganizationId.ToString(), DomainEventTypes.DocumentRead, new DocumentRead(file.Id, file.OrganizationId));
+            Usage.Record(db, "document-read", file.OrganizationId, file.UploadedByUserId);
             await db.SaveChangesAsync(cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

@@ -17,6 +17,7 @@ type Rebuild = {
 };
 type AuditEntry = { id: string; at: string; kind: string; text: string; organizationName: string; formId: string | null; address: string };
 type FormRow = { id: string; address: string };
+type UsageRow = { organizationId: string | null; organizationName: string; kind: string; units: number };
 
 const rebuildStatus: Record<string, string> = {
   done: "Rebuilt",
@@ -30,17 +31,20 @@ export default function ActivityPage() {
   const [formId, setFormId] = useState("");
   const [rebuilds, setRebuilds] = useState<Rebuild[]>([]);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
+  const [usage, setUsage] = useState<UsageRow[]>([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
   const load = useCallback(async () => {
     const query = formId ? `?formId=${formId}` : "";
-    const [nextRebuilds, nextAudit] = await Promise.all([
+    const [nextRebuilds, nextAudit, nextUsage] = await Promise.all([
       api<Rebuild[]>(`/admin/rebuilds${query}`),
-      api<AuditEntry[]>("/admin/audit?take=300")
+      api<AuditEntry[]>("/admin/audit?take=300"),
+      api<UsageRow[]>("/admin/usage")
     ]);
     setRebuilds(nextRebuilds);
     setAudit(formId ? nextAudit.filter((entry) => entry.formId === formId) : nextAudit);
+    setUsage(nextUsage);
   }, [formId]);
 
   useEffect(() => {
@@ -97,6 +101,23 @@ export default function ActivityPage() {
               </tr>
             ))}
             {rebuilds.length === 0 && <tr><td colSpan={5}>No rebuilds yet.</td></tr>}
+          </tbody>
+        </table>
+      </section>
+
+      <section>
+        <h2>Usage in the last 30 days</h2>
+        <table>
+          <thead><tr><th>Organization</th><th>Kind</th><th>Count</th></tr></thead>
+          <tbody>
+            {usage.map((row) => (
+              <tr key={`${row.organizationId ?? "none"}:${row.kind}`}>
+                <td>{row.organizationName || "No organization"}</td>
+                <td>{row.kind}</td>
+                <td>{row.units}</td>
+              </tr>
+            ))}
+            {usage.length === 0 && <tr><td colSpan={3}>Nothing counted yet.</td></tr>}
           </tbody>
         </table>
       </section>

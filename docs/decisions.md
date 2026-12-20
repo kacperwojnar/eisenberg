@@ -105,3 +105,5 @@ These are the choices made where the product plan left a question open. Each one
 51. The process worker checks the public address of each published form every 6 hours. A changed page becomes an admin notice. A page that cannot be fetched is left alone.
 
 52. Chat is limited to 20 calls per user in 10 minutes, and the screenshot lookup to 40. Each API response carries `X-Correlation-Id`.
+
+53. Each chat question, screenshot lookup, finished document read and finished record rebuild writes one `UsageEvents` row. The activity page shows the counts for the last 30 days. This counts work. It does not bill it.
