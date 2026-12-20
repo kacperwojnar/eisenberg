@@ -51,7 +51,7 @@ static class FileEndpoints
             }).ToListAsync());
         });
 
-        app.MapGet("/files/{id:guid}/reading", async (Guid id, HttpContext http, EisenbergDb db) =>
+        app.MapGet("/files/{id:guid}/reading", async (Guid id, HttpContext http, EisenbergDb db, IHttpClientFactory httpFactory, IConfiguration configuration) =>
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -59,11 +59,7 @@ static class FileEndpoints
             if (file is null) return Results.NotFound();
             if (file.UploadedByUserId != user.Id || !user.Memberships.Any(membership => membership.OrganizationId == file.OrganizationId))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
-            var current = await Publication.CurrentAsync(db, [file.OrganizationId]);
-            var modelIds = current.Select(row => row.ModelId).ToArray();
-            var instances = await db.Instances.AsNoTracking()
-                .Where(instance => instance.OrganizationId == file.OrganizationId && modelIds.Contains(instance.ModelId))
-                .ToListAsync();
+            var instances = await RecordsLookup.InstancesAsync(http, httpFactory, configuration, file.OrganizationId);
             return Results.Json(FileReading.Body(file, instances));
         });
 
@@ -148,6 +144,39 @@ static class FileEndpoints
             }
             return Results.NoContent();
         });
+    }
+}
+
+static class RecordsLookup
+{
+    public static async Task<List<FormInstance>> InstancesAsync(HttpContext http, IHttpClientFactory httpFactory, IConfiguration configuration, Guid organizationId)
+    {
+        var records = (configuration["RECORDS_URL"] ?? "http://records:5103").TrimEnd('/');
+        var client = httpFactory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Get, records + "/form-instances");
+        request.Headers.TryAddWithoutValidation("Authorization", http.Request.Headers.Authorization.ToString());
+        var correlation = http.Request.Headers["X-Correlation-Id"].ToString();
+        if (!string.IsNullOrWhiteSpace(correlation))
+            request.Headers.TryAddWithoutValidation("X-Correlation-Id", correlation);
+        using var response = await client.SendAsync(request, http.RequestAborted);
+        response.EnsureSuccessStatusCode();
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(http.RequestAborted));
+        var instances = new List<FormInstance>();
+        if (!document.RootElement.TryGetProperty("instances", out var rows) || rows.ValueKind != JsonValueKind.Array)
+            return instances;
+        foreach (var row in rows.EnumerateArray())
+        {
+            if (row.GetProperty("organizationId").GetGuid() != organizationId) continue;
+            instances.Add(new FormInstance
+            {
+                Id = row.GetProperty("id").GetGuid(),
+                OrganizationId = organizationId,
+                ModelId = row.GetProperty("modelId").GetGuid(),
+                Label = row.GetProperty("label").GetString() ?? "",
+                SourcesJson = row.TryGetProperty("sources", out var sources) ? sources.GetRawText() : "{}"
+            });
+        }
+        return instances;
     }
 }
 

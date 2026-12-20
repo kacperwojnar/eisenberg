@@ -49,8 +49,8 @@ public class RebuildsTests
         using var db = new EisenbergDb(options);
         var script = db.Database.GenerateCreateScript();
 
-        foreach (var table in new[] { "OutboxMessage", "OutboxState", "InboxState", "Reinterpretations", "RecordMigrations", "RecordRebuilds", "AdminNotices", "RecordsChanges", "AuditEntries", "KafkaOutbox", "ProcessedKafkaEvents" })
-            Assert.Contains($"CREATE TABLE \"{table}\"", script);
+        foreach (var table in new[] { "messaging.\"OutboxMessage\"", "messaging.\"OutboxState\"", "messaging.\"InboxState\"", "forms.\"Reinterpretations\"", "forms.\"RecordMigrations\"", "records.\"RecordRebuilds\"", "activity.\"AdminNotices\"", "records.\"RecordsChanges\"", "activity.\"AuditEntries\"", "messaging.\"KafkaOutbox\"", "messaging.\"ProcessedKafkaEvents\"" })
+            Assert.Contains($"CREATE TABLE {table}", script);
         Assert.Contains("\"FillFrozenByProcessId\" uuid", script);
 
         var version = db.Model.FindEntityType(typeof(RecordRebuild))!.FindProperty(nameof(RecordRebuild.Version))!;

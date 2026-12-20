@@ -64,4 +64,19 @@ public class ArchitectureTests
         Assert.Equal(organization, restored.OrganizationId);
         Assert.Equal(DomainEventTypes.DocumentRead, row.Type);
     }
+
+    [Fact]
+    public void Each_bounded_context_owns_a_schema()
+    {
+        var options = new Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<EisenbergDb>()
+            .UseNpgsql("Host=localhost;Database=none").Options;
+        using var db = new EisenbergDb(options);
+        Assert.Equal("identity", db.Model.FindEntityType(typeof(AppUser))!.GetSchema());
+        Assert.Equal("documents", db.Model.FindEntityType(typeof(StoredFile))!.GetSchema());
+        Assert.Equal("forms", db.Model.FindEntityType(typeof(FormDefinition))!.GetSchema());
+        Assert.Equal("records", db.Model.FindEntityType(typeof(FormInstance))!.GetSchema());
+        Assert.Equal("fill", db.Model.FindEntityType(typeof(FilledFormInfo))!.GetSchema());
+        Assert.Equal("activity", db.Model.FindEntityType(typeof(AuditEntry))!.GetSchema());
+        Assert.Equal("messaging", db.Model.FindEntityType(typeof(KafkaOutboxMessage))!.GetSchema());
+    }
 }

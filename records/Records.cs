@@ -90,6 +90,17 @@ static class RecordEndpoints
             });
         });
 
+        app.MapGet("/form-instances/{id:guid}", async (Guid id, HttpContext http, EisenbergDb db) =>
+        {
+            var user = Auth.Current(http);
+            if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var instance = await db.Instances.AsNoTracking().SingleOrDefaultAsync(item => item.Id == id);
+            if (instance is null) return Results.NotFound();
+            if (!user.Memberships.Any(membership => membership.OrganizationId == instance.OrganizationId))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            return Results.Json(new { instance.Id, instance.OrganizationId, instance.ModelId, instance.Label });
+        });
+
         app.MapPut("/form-instances/{id:guid}", async (Guid id, InstanceBody body, HttpContext http, EisenbergDb db) =>
         {
             var user = Auth.Current(http);

@@ -1,4 +1,5 @@
 using MassTransit;
+using MassTransit.EntityFrameworkCoreIntegration;
 using Microsoft.EntityFrameworkCore;
 
 namespace Eisenberg.Data;
@@ -33,6 +34,7 @@ public sealed class EisenbergDb(DbContextOptions<EisenbergDb> options) : DbConte
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        MapSchemas(modelBuilder);
         modelBuilder.Entity<Organization>().Property(o => o.RequiredPropertiesJson).HasColumnType("jsonb");
         modelBuilder.Entity<Membership>().HasKey(m => new { m.UserId, m.OrganizationId });
         modelBuilder.Entity<Membership>()
@@ -79,10 +81,13 @@ public sealed class EisenbergDb(DbContextOptions<EisenbergDb> options) : DbConte
         modelBuilder.AddInboxStateEntity();
         modelBuilder.AddOutboxMessageEntity();
         modelBuilder.AddOutboxStateEntity();
+        modelBuilder.Entity<InboxState>().ToTable("InboxState", "messaging");
+        modelBuilder.Entity<OutboxMessage>().ToTable("OutboxMessage", "messaging");
+        modelBuilder.Entity<OutboxState>().ToTable("OutboxState", "messaging");
         modelBuilder.Entity<RecordRebuild>().HasKey(r => r.RequestId);
         modelBuilder.Entity<RecordRebuild>().Property(r => r.Version).IsConcurrencyToken();
         modelBuilder.Entity<RecordRebuild>().HasIndex(r => new { r.OrganizationId, r.ModelId });
-        modelBuilder.Entity<ReinterpretationState>().ToTable("Reinterpretations");
+        modelBuilder.Entity<ReinterpretationState>().ToTable("Reinterpretations", "forms");
         modelBuilder.Entity<ReinterpretationState>().HasKey(r => r.CorrelationId);
         modelBuilder.Entity<ReinterpretationState>().Property(r => r.CurrentState).HasMaxLength(64);
         modelBuilder.Entity<ReinterpretationState>().Property(r => r.SkipOrganizationIdsJson).HasColumnType("jsonb");
@@ -91,17 +96,44 @@ public sealed class EisenbergDb(DbContextOptions<EisenbergDb> options) : DbConte
         modelBuilder.Entity<RecordMigration>().Property(m => m.AfterJson).HasColumnType("jsonb");
         modelBuilder.Entity<RecordMigration>().Property(m => m.ProblemsJson).HasColumnType("jsonb");
         modelBuilder.Entity<RecordMigration>().HasIndex(m => new { m.ProcessId, m.OrganizationId }).IsUnique();
-        modelBuilder.Entity<AdminNoticeRow>().ToTable("AdminNotices");
+        modelBuilder.Entity<AdminNoticeRow>().ToTable("AdminNotices", "activity");
         modelBuilder.Entity<AdminNoticeRow>().HasIndex(n => n.CreatedAt);
         modelBuilder.Entity<RecordsChange>().HasIndex(c => new { c.OrganizationId, c.Id });
         modelBuilder.Entity<AuditEntry>().HasIndex(a => a.At);
-        modelBuilder.Entity<KafkaOutboxMessage>().ToTable("KafkaOutbox");
+        modelBuilder.Entity<KafkaOutboxMessage>().ToTable("KafkaOutbox", "messaging");
         modelBuilder.Entity<KafkaOutboxMessage>().Property(m => m.PayloadJson).HasColumnType("jsonb");
         modelBuilder.Entity<KafkaOutboxMessage>().HasIndex(m => m.PublishedAt);
-        modelBuilder.Entity<ProcessedKafkaEvent>().ToTable("ProcessedKafkaEvents");
+        modelBuilder.Entity<ProcessedKafkaEvent>().ToTable("ProcessedKafkaEvents", "messaging");
         modelBuilder.Entity<UsageEvent>().HasIndex(e => e.At);
         modelBuilder.Entity<UsageEvent>().HasIndex(e => new { e.OrganizationId, e.Kind });
         modelBuilder.Entity<FormDefinition>().HasIndex(f => f.ArchivedAt);
+    }
+
+    /// <summary>Each bounded context owns a PostgreSQL schema. Foreign keys may still cross schemas.</summary>
+    private static void MapSchemas(ModelBuilder modelBuilder)
+    {
+        modelBuilder.HasDefaultSchema("public");
+        modelBuilder.Entity<Organization>().ToTable("Organizations", "identity");
+        modelBuilder.Entity<AppUser>().ToTable("Users", "identity");
+        modelBuilder.Entity<Membership>().ToTable("Memberships", "identity");
+        modelBuilder.Entity<SettingsMismatch>().ToTable("SettingsMismatches", "identity");
+        modelBuilder.Entity<GlobalContentUnderstanding>().ToTable("GlobalContentUnderstanding", "identity");
+        modelBuilder.Entity<StoredFile>().ToTable("Files", "documents");
+        modelBuilder.Entity<FormDefinition>().ToTable("Forms", "forms");
+        modelBuilder.Entity<InterpretationRun>().ToTable("InterpretationRuns", "forms");
+        modelBuilder.Entity<FormModelVersion>().ToTable("ModelVersions", "forms");
+        modelBuilder.Entity<ChoiceList>().ToTable("ChoiceLists", "forms");
+        modelBuilder.Entity<FormPublication>().ToTable("FormPublications", "forms");
+        modelBuilder.Entity<RunArtifact>().ToTable("RunArtifacts", "forms");
+        modelBuilder.Entity<FormChangeReport>().ToTable("FormChangeReports", "forms");
+        modelBuilder.Entity<RecordMigration>().ToTable("RecordMigrations", "forms");
+        modelBuilder.Entity<FormInstance>().ToTable("Instances", "records");
+        modelBuilder.Entity<RecordRebuild>().ToTable("RecordRebuilds", "records");
+        modelBuilder.Entity<RecordsChange>().ToTable("RecordsChanges", "records");
+        modelBuilder.Entity<FilledFormInfo>().ToTable("FilledForms", "fill");
+        modelBuilder.Entity<FillSession>().ToTable("FillSessions", "fill");
+        modelBuilder.Entity<AuditEntry>().ToTable("AuditEntries", "activity");
+        modelBuilder.Entity<UsageEvent>().ToTable("UsageEvents", "activity");
     }
 }
 
