@@ -67,6 +67,9 @@ namespace Eisenberg.Data.Migrations
                     b.Property<bool?>("ContentUnderstandingEnabled")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("Disabled")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("Email")
                         .IsRequired()
                         .HasColumnType("text");
@@ -218,6 +221,9 @@ namespace Eisenberg.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<DateTimeOffset?>("ArchivedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -238,6 +244,8 @@ namespace Eisenberg.Data.Migrations
                         .HasColumnType("uuid");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("ArchivedAt");
 
                     b.ToTable("Forms");
                 });
@@ -411,6 +419,41 @@ namespace Eisenberg.Data.Migrations
                     b.ToTable("InterpretationRuns");
                 });
 
+            modelBuilder.Entity("Eisenberg.Data.KafkaOutboxMessage", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Key")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("PayloadJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<DateTimeOffset?>("PublishedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Topic")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PublishedAt");
+
+                    b.ToTable("KafkaOutbox", (string)null);
+                });
+
             modelBuilder.Entity("Eisenberg.Data.Membership", b =>
                 {
                     b.Property<Guid>("UserId")
@@ -443,6 +486,20 @@ namespace Eisenberg.Data.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("Organizations");
+                });
+
+            modelBuilder.Entity("Eisenberg.Data.ProcessedKafkaEvent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("ProcessedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("ProcessedKafkaEvents", (string)null);
                 });
 
             modelBuilder.Entity("Eisenberg.Data.RecordMigration", b =>

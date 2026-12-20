@@ -49,7 +49,7 @@ public class RebuildsTests
         using var db = new EisenbergDb(options);
         var script = db.Database.GenerateCreateScript();
 
-        foreach (var table in new[] { "OutboxMessage", "OutboxState", "InboxState", "Reinterpretations", "RecordMigrations", "RecordRebuilds", "AdminNotices", "RecordsChanges", "AuditEntries" })
+        foreach (var table in new[] { "OutboxMessage", "OutboxState", "InboxState", "Reinterpretations", "RecordMigrations", "RecordRebuilds", "AdminNotices", "RecordsChanges", "AuditEntries", "KafkaOutbox", "ProcessedKafkaEvents" })
             Assert.Contains($"CREATE TABLE \"{table}\"", script);
         Assert.Contains("\"FillFrozenByProcessId\" uuid", script);
 

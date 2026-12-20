@@ -8,7 +8,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.AddEnvironmentVariables();
 
 RequiredSettings.Check(builder.Configuration, "The API",
-    "DATABASE_URL", "RABBITMQ_URL", "BLOB_CONNECTION_STRING",
+    "DATABASE_URL", "RABBITMQ_URL", "KAFKA_BOOTSTRAP", "BLOB_CONNECTION_STRING",
     "FOUNDRY_ENDPOINT", "FOUNDRY_API_KEY",
     "ENTRA_TENANT_ID", "ENTRA_API_CLIENT_ID", "ADMIN_EMAILS",
     "WEB_ORIGIN", "APPLICATIONINSIGHTS_CONNECTION_STRING");
@@ -58,10 +58,13 @@ await Seed.EnsureAsync(app.Services, app.Configuration);
 
 app.UseEisenbergAuth();
 
-app.MapGet("/health", async (EisenbergDb db, CancellationToken cancellationToken) =>
-    await db.Database.CanConnectAsync(cancellationToken)
-        ? Results.Json(new { status = "ok" })
-        : Results.Json(new { status = "database unavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable));
+app.MapGet("/health", async (EisenbergDb db, IConfiguration configuration, CancellationToken cancellationToken) =>
+{
+    var health = await ServiceHealth.CheckAsync(db, configuration["KAFKA_BOOTSTRAP"], cancellationToken);
+    return health.Ok
+        ? Results.Json(new { status = health.Detail })
+        : Results.Json(new { status = health.Detail }, statusCode: StatusCodes.Status503ServiceUnavailable);
+});
 
 app.MapGet("/auth", (IConfiguration config) =>
     Results.Json(new { tenantId = config["ENTRA_TENANT_ID"], clientId = config["ENTRA_API_CLIENT_ID"] }));

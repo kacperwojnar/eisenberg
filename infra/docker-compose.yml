@@ -1,14 +1,13 @@
-# eisenberg on one server: Caddy (HTTPS from Let's Encrypt), the website, the API, the worker, and
-# RabbitMQ with the delayed-message plugin. Postgres (Neon), Blob Storage, Foundry, Content
-# Understanding, Qdrant Cloud, the Playwright workspace, Entra External ID and Application Insights
-# are hosted services; their addresses and keys come from ../.env (see ../.env.example).
+# eisenberg on one server: Caddy, the website, the API, four worker roles, RabbitMQ and Kafka.
+# Postgres (Neon), Blob Storage, Foundry, Content Understanding, Qdrant Cloud, the Playwright
+# workspace, Entra External ID and Application Insights are hosted services; their addresses and
+# keys come from ../.env (see ../.env.example).
 #
 # Run from the repository root:
 #   docker compose --env-file .env -f infra/docker-compose.yml up -d --build
 #
-# One public address serves everything: https://SITE_HOST is the website and https://SITE_HOST/api
-# is the API. Only Caddy publishes ports. RabbitMQ and the services are reachable only inside this
-# Compose network.
+# RabbitMQ carries commands, the reinterpretation saga and delayed messages.
+# Kafka carries domain events. Each worker role gets only the settings it uses.
 name: eisenberg
 services:
   caddy:
@@ -31,13 +30,11 @@ services:
   rabbitmq:
     build:
       context: rabbitmq
-    # RabbitMQ keeps its data under the node name, so the host name must not change between restarts.
     hostname: rabbitmq
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?Set RABBITMQ_USER}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD}
     volumes:
-      # Queues and scheduled messages (sign-in deadlines, reinterpretation timeouts, read retries).
       - rabbitmq-data:/var/lib/rabbitmq
     mem_limit: 512m
     healthcheck:
@@ -47,34 +44,153 @@ services:
       retries: 12
     restart: unless-stopped
 
+  kafka:
+    image: apache/kafka:3.9.1
+    hostname: kafka
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 18
+    restart: unless-stopped
+
   api:
     build:
       context: ..
       dockerfile: api/Dockerfile
-    env_file:
-      - path: ../.env
-        required: true
     environment:
       ASPNETCORE_URLS: http://+:5000
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      KAFKA_BOOTSTRAP: kafka:9092
+      BLOB_CONNECTION_STRING: ${BLOB_CONNECTION_STRING:?Set BLOB_CONNECTION_STRING}
+      FOUNDRY_ENDPOINT: ${FOUNDRY_ENDPOINT:?Set FOUNDRY_ENDPOINT}
+      FOUNDRY_API_KEY: ${FOUNDRY_API_KEY:?Set FOUNDRY_API_KEY}
+      FOUNDRY_CHAT_DEPLOYMENT: ${FOUNDRY_CHAT_DEPLOYMENT:-claude-haiku-5-5}
+      ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:?Set ENTRA_TENANT_ID}
+      ENTRA_API_CLIENT_ID: ${ENTRA_API_CLIENT_ID:?Set ENTRA_API_CLIENT_ID}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:?Set ADMIN_EMAILS}
       WEB_ORIGIN: https://${SITE_HOST}
+      APPLICATIONINSIGHTS_CONNECTION_STRING: ${APPLICATIONINSIGHTS_CONNECTION_STRING:?Set APPLICATIONINSIGHTS_CONNECTION_STRING}
     depends_on:
       rabbitmq:
         condition: service_healthy
+      kafka:
+        condition: service_healthy
     restart: unless-stopped
 
-  worker:
+  worker-documents:
     build:
       context: ..
       dockerfile: worker/Dockerfile
-    env_file:
-      - path: ../.env
-        required: true
     environment:
       ASPNETCORE_URLS: http://+:5001
+      WORKER_ROLE: documents
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      KAFKA_BOOTSTRAP: kafka:9092
+      BLOB_CONNECTION_STRING: ${BLOB_CONNECTION_STRING:?Set BLOB_CONNECTION_STRING}
+      FOUNDRY_ENDPOINT: ${FOUNDRY_ENDPOINT:?Set FOUNDRY_ENDPOINT}
+      FOUNDRY_API_KEY: ${FOUNDRY_API_KEY:?Set FOUNDRY_API_KEY}
+      FOUNDRY_EMBEDDING_DEPLOYMENT: ${FOUNDRY_EMBEDDING_DEPLOYMENT:-text-embedding-3-large}
+      CONTENT_UNDERSTANDING_ENDPOINT: ${CONTENT_UNDERSTANDING_ENDPOINT:?Set CONTENT_UNDERSTANDING_ENDPOINT}
+      CONTENT_UNDERSTANDING_API_KEY: ${CONTENT_UNDERSTANDING_API_KEY:?Set CONTENT_UNDERSTANDING_API_KEY}
+      QDRANT_URL: ${QDRANT_URL:?Set QDRANT_URL}
+      QDRANT_API_KEY: ${QDRANT_API_KEY:?Set QDRANT_API_KEY}
+      FILE_READ_RETRY_MINUTES: ${FILE_READ_RETRY_MINUTES:-}
+      APPLICATIONINSIGHTS_CONNECTION_STRING: ${APPLICATIONINSIGHTS_CONNECTION_STRING:?Set APPLICATIONINSIGHTS_CONNECTION_STRING}
     depends_on:
       rabbitmq:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker-interpretation:
+    build:
+      context: ..
+      dockerfile: worker/Dockerfile
+    environment:
+      ASPNETCORE_URLS: http://+:5002
+      WORKER_ROLE: interpretation
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      KAFKA_BOOTSTRAP: kafka:9092
+      BLOB_CONNECTION_STRING: ${BLOB_CONNECTION_STRING:?Set BLOB_CONNECTION_STRING}
+      FOUNDRY_ENDPOINT: ${FOUNDRY_ENDPOINT:?Set FOUNDRY_ENDPOINT}
+      FOUNDRY_API_KEY: ${FOUNDRY_API_KEY:?Set FOUNDRY_API_KEY}
+      FOUNDRY_AGENT_DEPLOYMENT: ${FOUNDRY_AGENT_DEPLOYMENT:-claude-haiku-5-5}
+      FOUNDRY_MODEL_DEPLOYMENT: ${FOUNDRY_MODEL_DEPLOYMENT:-claude-sonnet-5-5}
+      PLAYWRIGHT_MCP_URL: ${PLAYWRIGHT_MCP_URL:?Set PLAYWRIGHT_MCP_URL}
+      PLAYWRIGHT_MCP_API_KEY: ${PLAYWRIGHT_MCP_API_KEY:?Set PLAYWRIGHT_MCP_API_KEY}
+      INTERPRETATION_MAX_ACTIONS: ${INTERPRETATION_MAX_ACTIONS:-}
+      INTERPRETATION_MAX_MINUTES: ${INTERPRETATION_MAX_MINUTES:-}
+      INTERPRETATION_MAX_SWEEP_OPTIONS: ${INTERPRETATION_MAX_SWEEP_OPTIONS:-}
+      APPLICATIONINSIGHTS_CONNECTION_STRING: ${APPLICATIONINSIGHTS_CONNECTION_STRING:?Set APPLICATIONINSIGHTS_CONNECTION_STRING}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker-records:
+    build:
+      context: ..
+      dockerfile: worker/Dockerfile
+    environment:
+      ASPNETCORE_URLS: http://+:5003
+      WORKER_ROLE: records
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      KAFKA_BOOTSTRAP: kafka:9092
+      FOUNDRY_ENDPOINT: ${FOUNDRY_ENDPOINT:?Set FOUNDRY_ENDPOINT}
+      FOUNDRY_API_KEY: ${FOUNDRY_API_KEY:?Set FOUNDRY_API_KEY}
+      FOUNDRY_CHAT_DEPLOYMENT: ${FOUNDRY_CHAT_DEPLOYMENT:-claude-haiku-5-5}
+      FOUNDRY_EMBEDDING_DEPLOYMENT: ${FOUNDRY_EMBEDDING_DEPLOYMENT:-text-embedding-3-large}
+      QDRANT_URL: ${QDRANT_URL:?Set QDRANT_URL}
+      QDRANT_API_KEY: ${QDRANT_API_KEY:?Set QDRANT_API_KEY}
+      APPLICATIONINSIGHTS_CONNECTION_STRING: ${APPLICATIONINSIGHTS_CONNECTION_STRING:?Set APPLICATIONINSIGHTS_CONNECTION_STRING}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker-process:
+    build:
+      context: ..
+      dockerfile: worker/Dockerfile
+    environment:
+      ASPNETCORE_URLS: http://+:5004
+      WORKER_ROLE: process
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      KAFKA_BOOTSTRAP: kafka:9092
+      REINTERPRETATION_RUN_HOURS: ${REINTERPRETATION_RUN_HOURS:-}
+      REINTERPRETATION_REVIEW_HOURS: ${REINTERPRETATION_REVIEW_HOURS:-}
+      APPLICATIONINSIGHTS_CONNECTION_STRING: ${APPLICATIONINSIGHTS_CONNECTION_STRING:?Set APPLICATIONINSIGHTS_CONNECTION_STRING}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      kafka:
         condition: service_healthy
     restart: unless-stopped
 
@@ -93,3 +209,4 @@ volumes:
   caddy-data:
   caddy-config:
   rabbitmq-data:
+  kafka-data:

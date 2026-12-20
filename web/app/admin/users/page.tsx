@@ -8,6 +8,7 @@ type User = {
   id: string;
   email: string;
   role: string;
+  disabled: boolean;
   contentUnderstandingEnabled: boolean | null;
   organizationIds: string[];
 };
@@ -82,7 +83,7 @@ export default function UsersPage() {
   return (
     <main className="wide">
       <h1>Users</h1>
-      <p className="note">A user signs in with this email address. A user belongs to one or more organizations; membership is added here and not removed in this version.</p>
+      <p className="note">A user signs in with this email address. A user belongs to one or more organizations. Membership can be removed, and an account can be disabled.</p>
       {error && <p className="failed">{error}</p>}
       {notice && <p className="note">{notice}</p>}
       <form onSubmit={create}>
@@ -100,16 +101,22 @@ export default function UsersPage() {
         <button type="submit">Create</button>
       </form>
       <table>
-        <thead><tr><th>Email</th><th>Role</th><th>Organizations</th><th>Content Understanding</th></tr></thead>
+        <thead><tr><th>Email</th><th>Role</th><th>Organizations</th><th>Account</th><th>Content Understanding</th></tr></thead>
         <tbody>
           {users.map((user) => {
             const missing = organizations.filter((organization) => !user.organizationIds.includes(organization.id));
             return (
               <tr key={user.id}>
-                <td>{user.email}</td>
+                <td>{user.email}{user.disabled ? " (disabled)" : ""}</td>
                 <td>{user.role}</td>
                 <td>
-                  {user.organizationIds.map(nameOf).join(", ") || "none"}
+                  {user.organizationIds.map((organizationId) => (
+                    <span key={organizationId} className="row">
+                      {nameOf(organizationId)}
+                      <button type="button" onClick={() => run(() => api(`/users/${user.id}/organizations/${organizationId}`, { method: "DELETE" }), "Membership removed.")}>Remove</button>
+                    </span>
+                  ))}
+                  {user.organizationIds.length === 0 && "none"}
                   {missing.length > 0 && (
                     <form className="row" onSubmit={(event) => { event.preventDefault(); addOrganization(user.id); }}>
                       <select value={addTo[user.id] || ""} onChange={(e) => setAddTo((current) => ({ ...current, [user.id]: e.target.value }))} aria-label="Add to organization">
@@ -121,6 +128,11 @@ export default function UsersPage() {
                       <button type="submit" disabled={!addTo[user.id]}>Add</button>
                     </form>
                   )}
+                </td>
+                <td>
+                  <button type="button" onClick={() => run(() => api(`/users/${user.id}/disabled`, { method: "PUT", body: JSON.stringify({ disabled: !user.disabled }) }), user.disabled ? "Account enabled." : "Account disabled.")}>
+                    {user.disabled ? "Enable" : "Disable"}
+                  </button>
                 </td>
                 <td>
                   <select
@@ -136,7 +148,7 @@ export default function UsersPage() {
               </tr>
             );
           })}
-          {users.length === 0 && <tr><td colSpan={4}>No users yet.</td></tr>}
+          {users.length === 0 && <tr><td colSpan={5}>No users yet.</td></tr>}
         </tbody>
       </table>
     </main>

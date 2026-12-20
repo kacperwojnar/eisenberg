@@ -72,6 +72,7 @@ static class DirectoryEndpoints
                 u.Id,
                 u.Email,
                 u.Role,
+                u.Disabled,
                 u.ContentUnderstandingEnabled,
                 organizationIds = u.Memberships.Select(m => m.OrganizationId)
             }));
@@ -111,6 +112,30 @@ static class DirectoryEndpoints
             if (await db.Memberships.AnyAsync(m => m.UserId == id && m.OrganizationId == body.OrganizationId))
                 return Results.NoContent();
             db.Memberships.Add(new Membership { UserId = id, OrganizationId = body.OrganizationId });
+            await db.SaveChangesAsync();
+            return Results.NoContent();
+        });
+
+        app.MapDelete("/users/{id:guid}/organizations/{organizationId:guid}", async (Guid id, Guid organizationId, HttpContext http, EisenbergDb db) =>
+        {
+            if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var membership = await db.Memberships.SingleOrDefaultAsync(m => m.UserId == id && m.OrganizationId == organizationId);
+            if (membership is null) return Results.NotFound();
+            db.Memberships.Remove(membership);
+            await db.SaveChangesAsync();
+            return Results.NoContent();
+        });
+
+        app.MapPut("/users/{id:guid}/disabled", async (Guid id, DisabledBody body, HttpContext http, EisenbergDb db) =>
+        {
+            if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var user = await db.Users.SingleOrDefaultAsync(u => u.Id == id);
+            if (user is null) return Results.NotFound();
+            if (body.Disabled && user.Id == Auth.Current(http).Id)
+                return Results.BadRequest("You cannot disable your own account.");
+            if (body.Disabled && user.Role == "admin" && await db.Users.CountAsync(u => u.Role == "admin" && !u.Disabled) <= 1)
+                return Results.Conflict("The last enabled admin cannot be disabled.");
+            user.Disabled = body.Disabled;
             await db.SaveChangesAsync();
             return Results.NoContent();
         });
@@ -253,4 +278,5 @@ sealed record OrganizationIdBody(Guid OrganizationId);
 sealed record TextBody(string? Text);
 sealed record EnabledBody(bool Enabled);
 sealed record OptionalEnabledBody(bool? Enabled);
+sealed record DisabledBody(bool Disabled);
 sealed record MismatchBody(Guid OrganizationId, string? Text);

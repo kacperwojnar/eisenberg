@@ -54,6 +54,36 @@ sealed class DocumentIndex(IConfiguration configuration, IHttpClientFactory http
         await DeleteFileAsync(Qdrant(), fileId, cancellationToken);
     }
 
+    /// <summary>The fragments of one organization closest to the query. Used when the readings no longer fit in one model call.</summary>
+    public async Task<List<(Guid Id, string Name, string Text)>> SearchAsync(Guid organizationId, string query, int limit, CancellationToken cancellationToken)
+    {
+        var vectors = await EmbedAsync([query], cancellationToken);
+        var http = Qdrant();
+        using var response = await http.PostAsJsonAsync($"{Root}/collections/{Collection}/points/search", new
+        {
+            vector = vectors[0],
+            limit,
+            with_payload = true,
+            filter = new { must = new object[] { new { key = "organizationId", match = new { value = organizationId.ToString() } } } }
+        }, cancellationToken);
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return [];
+        await EnsureSuccessAsync(response, "Qdrant search", cancellationToken);
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+        if (!document.RootElement.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Array)
+            return [];
+        var hits = new List<(Guid Id, string Name, string Text)>();
+        foreach (var point in result.EnumerateArray())
+        {
+            if (!point.TryGetProperty("payload", out var payload)) continue;
+            var fileId = payload.TryGetProperty("fileId", out var idNode) && Guid.TryParse(idNode.GetString(), out var parsed) ? parsed : Guid.Empty;
+            var name = payload.TryGetProperty("fileName", out var nameNode) && nameNode.ValueKind == JsonValueKind.String ? nameNode.GetString() ?? "" : "";
+            var text = payload.TryGetProperty("text", out var textNode) && textNode.ValueKind == JsonValueKind.String ? textNode.GetString() ?? "" : "";
+            if (text.Length == 0) continue;
+            hits.Add((fileId, name, text));
+        }
+        return hits;
+    }
+
     private string Root => configuration["QDRANT_URL"]!.TrimEnd('/');
 
     private HttpClient Qdrant()

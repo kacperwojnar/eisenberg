@@ -9,10 +9,9 @@ using Microsoft.EntityFrameworkCore;
 namespace Eisenberg.Worker.Documents;
 
 /// <summary>
-/// Reads a stored file and indexes it, then asks for the organization's records to be rebuilt. The records
-/// themselves are built by the rebuild queue, one build at a time, so two uploads never write the same
-/// records side by side. A failed Content Understanding read is tried again later through a scheduled
-/// message instead of hammering the service.
+/// Reads a stored file and indexes it, then records a document-read fact on the Kafka outbox. The records
+/// service consumes that fact and asks for the rebuild. A failed Content Understanding read is tried
+/// again later through a scheduled message instead of hammering the service.
 /// </summary>
 sealed class FileUploadedConsumer(EisenbergDb db, IConfiguration configuration, IHttpClientFactory httpFactory, DocumentIndex index, ILogger<FileUploadedConsumer> logger) : IConsumer<FileUploaded>
 {
@@ -68,8 +67,11 @@ sealed class FileUploadedConsumer(EisenbergDb db, IConfiguration configuration, 
             file.StatusText = "Read and indexed.";
             await db.SaveChangesAsync(cancellationToken);
 
-            foreach (var request in await Rebuilds.ForOrganizationAsync(db, file.OrganizationId, cancellationToken))
-                await context.Publish(request, cancellationToken);
+            // The records service reads this fact from Kafka and asks for the rebuilds. The command
+            // stays off RabbitMQ so a second documents replica cannot start the same rebuild twice
+            // from two different paths.
+            KafkaOutbox.Enqueue(db, KafkaTopics.Documents, file.OrganizationId.ToString(), DomainEventTypes.DocumentRead, new DocumentRead(file.Id, file.OrganizationId));
+            await db.SaveChangesAsync(cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -191,8 +193,7 @@ sealed class FileDeletedConsumer(EisenbergDb db, DocumentIndex index, ILogger<Fi
             // The records still have to follow the delete; a stale fragment only costs a search hit.
             logger.LogWarning(ex, "Removing the fragments of {FileId} from the index failed", message.FileId);
         }
-        foreach (var request in await Rebuilds.ForOrganizationAsync(db, message.OrganizationId, context.CancellationToken))
-            await context.Publish(request, context.CancellationToken);
+        KafkaOutbox.Enqueue(db, KafkaTopics.Documents, message.OrganizationId.ToString(), DomainEventTypes.DocumentRemoved, new DocumentRemoved(message.FileId, message.OrganizationId));
         await db.SaveChangesAsync(context.CancellationToken);
     }
 }

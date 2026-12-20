@@ -10,7 +10,7 @@ namespace Eisenberg.Worker.Instances;
 /// Builds an organization's records for one model from the readings of all its documents with Claude
 /// Haiku. Only <see cref="RecordsRebuildConsumer"/> calls it, one build at a time.
 /// </summary>
-sealed class InstanceBuilder(IConfiguration configuration, IHttpClientFactory httpFactory, ILogger<InstanceBuilder> logger)
+sealed class InstanceBuilder(IConfiguration configuration, IHttpClientFactory httpFactory, Eisenberg.Worker.Documents.DocumentIndex index, ILogger<InstanceBuilder> logger)
 {
     /// <summary>How many records for this organization and model are waiting to be inserted.</summary>
     public static int Staged(EisenbergDb db, Guid organizationId, Guid modelId) =>
@@ -29,6 +29,18 @@ sealed class InstanceBuilder(IConfiguration configuration, IHttpClientFactory ht
             var generated = await db.Instances.Where(instance => instance.OrganizationId == organizationId && instance.ModelId == modelId && instance.Generated).ToListAsync(cancellationToken);
             db.Instances.RemoveRange(generated);
             return;
+        }
+        var total = readings.Sum(reading => reading.Text.Length);
+        if (ReadingBudget.NeedsRetrieval(total))
+        {
+            var version = await db.ModelVersions.AsNoTracking().SingleOrDefaultAsync(item => item.Id == modelId, cancellationToken);
+            var query = ReadingBudget.QueryFromModel(version?.ModelJson ?? "{}");
+            var hits = await index.SearchAsync(organizationId, query, 24, cancellationToken);
+            if (hits.Count > 0)
+            {
+                logger.LogInformation("Readings for organization {OrganizationId} are {Total} characters; building records from {Count} Qdrant fragments", organizationId, total, hits.Count);
+                readings = hits;
+            }
         }
         if (!await BuildModelAsync(db, ChatModel(), organizationId, modelId, readings, cancellationToken))
             throw new InvalidOperationException("The record builder returned no records.");
