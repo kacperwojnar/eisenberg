@@ -118,9 +118,9 @@ A settings report is a separate thing. The user can read each organization's set
 
 ## Architecture
 
-`api` is the only public HTTP door. It routes each call to `identity`, `documents`, `records`, `fill`, `forms` or `activity`. Background work is split into four worker roles: `documents`, `interpretation`, `records` and `process`. None of them has a public site. The website is a container, but it is not a service: nothing calls it to do work. The extension is not a container at all. RabbitMQ carries commands. Kafka carries domain events.
+`api` is the only public HTTP door. It routes each call to `identity`, `documents`, `records`, `fill`, `forms`, `activity` or `notify`. Background work is split into four worker roles: `documents`, `interpretation`, `records` and `process`. None of them has a public site. The website is a container, but it is not a service: nothing calls it to do work. The extension is not a container at all. RabbitMQ carries commands. Kafka carries domain events. `notify` reads those events and streams them to the signed-in user.
 
-`data` is the class library the services reference. It is not deployed alone. PostgreSQL is still one database, split into schemas: `identity`, `documents`, `forms`, `records`, `fill`, `activity` and `messaging`. Each HTTP service opens only its own schema. A name, a publication, a record or a file that belongs to another service is read over HTTP. Sign-in is checked by `identity`. The gateway gives each call a correlation id and a trace, and both travel with the HTTP calls, the RabbitMQ commands and the Kafka events.
+`data` is the class library the services reference. It is not deployed alone. PostgreSQL is still one database, split into schemas: `identity`, `documents`, `forms`, `records`, `fill`, `activity`, `notify` and `messaging`. Each HTTP service opens only its own schema. A name, a publication, a record or a file that belongs to another service is read over HTTP. Sign-in is checked by `identity`. The gateway gives each call a correlation id and a trace, and both travel with the HTTP calls, the RabbitMQ commands and the Kafka events.
 
 ```mermaid
 flowchart LR

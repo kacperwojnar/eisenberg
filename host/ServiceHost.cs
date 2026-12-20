@@ -1,5 +1,6 @@
 using Eisenberg.Data;
 using Eisenberg.Data.Messaging;
+using MassTransit;
 using Azure.Monitor.OpenTelemetry.AspNetCore;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Diagnostics;
@@ -15,6 +16,13 @@ namespace Eisenberg.Host;
 public static class ServiceHost
 {
     public static WebApplicationBuilder Create<TDb>(string[] args, string name, string databaseVariable, params string[] required)
+        where TDb : DbContext =>
+        Create<TDb>(args, name, databaseVariable, null, null, required);
+
+    public static WebApplicationBuilder Create<TDb>(string[] args, string name, string databaseVariable,
+        Action<IRiderRegistrationConfigurator>? rider,
+        Action<IRiderRegistrationContext, IKafkaFactoryConfigurator>? kafka,
+        params string[] required)
         where TDb : DbContext
     {
         var builder = WebApplication.CreateBuilder(args);
@@ -28,7 +36,7 @@ public static class ServiceHost
         builder.Services.AddDbContext<EisenbergDb>(options => options.UseNpgsql(connection));
         builder.Services.AddDbContext<TDb>(options => options.UseNpgsql(connection));
         builder.Services.AddHttpClient();
-        builder.Services.AddEisenbergBus<TDb>(builder.Configuration);
+        builder.Services.AddEisenbergBus<TDb>(builder.Configuration, registerRider: rider, configureKafka: kafka);
         var webOrigin = builder.Configuration["WEB_ORIGIN"]!.Trim().TrimEnd('/');
         builder.Services.AddCors(options =>
         {

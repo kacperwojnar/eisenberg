@@ -170,3 +170,18 @@ public sealed class ActivityDb(DbContextOptions<ActivityDb> options) : DbContext
         modelBuilder.Entity<UsageEvent>().HasIndex(e => new { e.OrganizationId, e.Kind });
     }
 }
+
+public sealed class NotifyDb(DbContextOptions<NotifyDb> options) : DbContext(options)
+{
+    public DbSet<LiveNotice> LiveNotices => Set<LiveNotice>();
+    public DbSet<ProcessedKafkaEvent> ProcessedKafkaEvents => Set<ProcessedKafkaEvent>();
+    public DbSet<KafkaOutboxMessage> KafkaOutbox => Set<KafkaOutboxMessage>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        OwnedModel.Messaging(modelBuilder);
+        modelBuilder.Entity<LiveNotice>().ToTable("LiveNotices", "notify");
+        modelBuilder.Entity<LiveNotice>().HasIndex(n => new { n.OrganizationId, n.Id });
+        modelBuilder.Entity<LiveNotice>().HasIndex(n => n.EventId);
+    }
+}

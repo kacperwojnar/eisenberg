@@ -13,7 +13,8 @@ var routes = new[]
     Route("records", 1, "records", "/published-models", "/form-instances", "/form-instances/{**catch-all}", "/records-changes", "/records-changes/{**catch-all}", "/admin/records", "/admin/records/{**catch-all}", "/admin/rebuilds", "/admin/rebuilds/{**catch-all}"),
     Route("fill", 1, "fill", "/filled-forms", "/fill-sessions", "/chat", "/computer-use", "/form-changes"),
     Route("forms", 1, "forms", "/admin/forms", "/admin/forms/{**catch-all}", "/admin/runs/{**catch-all}", "/admin/artifacts/{**catch-all}", "/admin/models/{**catch-all}", "/admin/form-changes", "/admin/form-changes/{**catch-all}", "/admin/reinterpretations", "/admin/reinterpretations/{**catch-all}"),
-    Route("activity", 1, "activity", "/admin/attention", "/admin/notices", "/admin/notices/{**catch-all}", "/admin/audit", "/admin/audit.csv", "/admin/usage")
+    Route("activity", 1, "activity", "/admin/attention", "/admin/notices", "/admin/notices/{**catch-all}", "/admin/audit", "/admin/audit.csv", "/admin/usage"),
+    Route("notify", 1, "notify", "/notifications", "/notifications/{**catch-all}")
 };
 
 var clusters = new[]
@@ -23,7 +24,8 @@ var clusters = new[]
     Cluster("records", Env("RECORDS_URL", "http://records:5103")),
     Cluster("fill", Env("FILL_URL", "http://fill:5104")),
     Cluster("forms", Env("FORMS_URL", "http://forms:5105")),
-    Cluster("activity", Env("ACTIVITY_URL", "http://activity:5106"))
+    Cluster("activity", Env("ACTIVITY_URL", "http://activity:5106")),
+    Cluster("notify", Env("NOTIFY_URL", "http://notify:5107"))
 };
 
 builder.Services.AddReverseProxy().LoadFromMemory(routes.SelectMany(route => route).ToArray(), clusters);
@@ -53,7 +55,8 @@ app.MapGet("/health", async (IHttpClientFactory httpFactory, CancellationToken c
         ["records"] = Env("RECORDS_URL", "http://records:5103"),
         ["fill"] = Env("FILL_URL", "http://fill:5104"),
         ["forms"] = Env("FORMS_URL", "http://forms:5105"),
-        ["activity"] = Env("ACTIVITY_URL", "http://activity:5106")
+        ["activity"] = Env("ACTIVITY_URL", "http://activity:5106"),
+        ["notify"] = Env("NOTIFY_URL", "http://notify:5107")
     };
     var failed = new List<string>();
     foreach (var (name, url) in targets)

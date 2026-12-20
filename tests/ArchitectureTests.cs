@@ -85,6 +85,7 @@ public class ArchitectureTests
         Assert.Equal("records", db.Model.FindEntityType(typeof(FormInstance))!.GetSchema());
         Assert.Equal("fill", db.Model.FindEntityType(typeof(FilledFormInfo))!.GetSchema());
         Assert.Equal("activity", db.Model.FindEntityType(typeof(AuditEntry))!.GetSchema());
+        Assert.Equal("notify", db.Model.FindEntityType(typeof(LiveNotice))!.GetSchema());
         Assert.Equal("messaging", db.Model.FindEntityType(typeof(KafkaOutboxMessage))!.GetSchema());
     }
 
@@ -97,5 +98,15 @@ public class ArchitectureTests
         Assert.NotNull(db.Model.FindEntityType(typeof(StoredFile)));
         Assert.Null(db.Model.FindEntityType(typeof(AppUser)));
         Assert.Null(db.Model.FindEntityType(typeof(FormInstance)));
+    }
+
+    [Fact]
+    public void A_notify_context_does_not_map_users()
+    {
+        var options = new Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<NotifyDb>()
+            .UseNpgsql("Host=localhost;Database=none").Options;
+        using var db = new NotifyDb(options);
+        Assert.NotNull(db.Model.FindEntityType(typeof(LiveNotice)));
+        Assert.Null(db.Model.FindEntityType(typeof(AppUser)));
     }
 }
