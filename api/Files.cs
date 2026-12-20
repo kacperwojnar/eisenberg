@@ -81,6 +81,14 @@ static class FileEndpoints
             if (!AllowedUpload(uploaded.FileName, uploaded.ContentType))
                 return Results.BadRequest("Upload a PDF, an image, or a text document.");
 
+            string hash;
+            await using (var content = uploaded.OpenReadStream())
+                hash = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(content));
+            var existing = await db.Files.AsNoTracking().SingleOrDefaultAsync(f =>
+                f.UploadedByUserId == user.Id && f.OrganizationId == organizationId && f.ContentSha256 == hash);
+            if (existing is not null)
+                return Results.Json(new { existing.Id, existing.Status, duplicate = true });
+
             // Some browsers send a full client path; only the name is kept.
             var name = Path.GetFileName(uploaded.FileName.Replace('\\', '/').Split('/').Last()).Trim();
             if (name.Length == 0) name = "document";
@@ -93,7 +101,8 @@ static class FileEndpoints
                 OriginalFileName = name,
                 UploadedAt = DateTimeOffset.UtcNow,
                 Status = "stored",
-                StatusText = "Waiting to be read."
+                StatusText = "Waiting to be read.",
+                ContentSha256 = hash
             };
             file.StorageLocation = await store.SaveAsync(file.Id, uploaded);
             try

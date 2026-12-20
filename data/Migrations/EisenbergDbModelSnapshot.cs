@@ -768,6 +768,10 @@ namespace Eisenberg.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<string>("ContentSha256")
+                        .IsRequired()
+                        .HasColumnType("text");
+
                     b.Property<bool?>("ContentUnderstandingEnabled")
                         .HasColumnType("boolean");
 
@@ -802,6 +806,8 @@ namespace Eisenberg.Data.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("OrganizationId");
+
+                    b.HasIndex("UploadedByUserId", "OrganizationId", "ContentSha256");
 
                     b.ToTable("Files");
                 });

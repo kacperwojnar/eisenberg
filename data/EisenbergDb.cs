@@ -45,6 +45,7 @@ public sealed class EisenbergDb(DbContextOptions<EisenbergDb> options) : DbConte
             .HasOne(f => f.Organization)
             .WithMany()
             .HasForeignKey(f => f.OrganizationId);
+        modelBuilder.Entity<StoredFile>().HasIndex(f => new { f.UploadedByUserId, f.OrganizationId, f.ContentSha256 });
 
         modelBuilder.Entity<InterpretationRun>()
             .HasOne(r => r.Form)

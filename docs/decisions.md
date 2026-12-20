@@ -107,3 +107,5 @@ These are the choices made where the product plan left a question open. Each one
 52. Chat is limited to 20 calls per user in 10 minutes, and the screenshot lookup to 40. Each API response carries `X-Correlation-Id`.
 
 53. Each chat question, screenshot lookup, finished document read and finished record rebuild writes one `UsageEvents` row. The activity page shows the counts for the last 30 days. This counts work. It does not bill it.
+
+54. An upload stores the SHA-256 of the bytes. When the same user uploads the same bytes again to the same organization, the API returns the existing file and does not store a second copy.
