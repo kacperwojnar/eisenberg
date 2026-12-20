@@ -85,6 +85,27 @@ static class ActivityEndpoints
             return Results.Json(new { removed = old.Count });
         });
 
+        app.MapGet("/admin/records", async (Guid? organizationId, HttpContext http, EisenbergDb db) =>
+        {
+            if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var query = db.Instances.AsNoTracking().AsQueryable();
+            if (organizationId is Guid id) query = query.Where(instance => instance.OrganizationId == id);
+            var rows = await query.OrderByDescending(instance => instance.UpdatedAt).Take(300).ToListAsync();
+            var names = await db.Organizations.ToDictionaryAsync(o => o.Id, o => o.Name);
+            return Results.Json(rows.Select(instance => new
+            {
+                instance.Id,
+                instance.OrganizationId,
+                organizationName = names.GetValueOrDefault(instance.OrganizationId) ?? "",
+                instance.ModelId,
+                instance.TypeName,
+                instance.Label,
+                instance.Generated,
+                instance.NeedsReview,
+                instance.UpdatedAt
+            }));
+        });
+
         app.MapGet("/admin/audit.csv", async (HttpContext http, EisenbergDb db) =>
         {
             if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);

@@ -26,7 +26,7 @@ static class FileEndpoints
 
     public static void MapFiles(this WebApplication app)
     {
-        app.MapGet("/files", async (Guid? organizationId, HttpContext http, EisenbergDb db) =>
+        app.MapGet("/files", async (Guid? organizationId, string? q, HttpContext http, EisenbergDb db) =>
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -37,6 +37,9 @@ static class FileEndpoints
                 if (!organizationIds.Contains(selected)) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 query = query.Where(f => f.OrganizationId == selected);
             }
+            var search = q?.Trim() ?? "";
+            if (search.Length > 0)
+                query = query.Where(f => f.OriginalFileName.Contains(search) || (f.Reading != null && f.Reading.Contains(search)));
             return Results.Json(await query.OrderByDescending(f => f.UploadedAt).Select(f => new
             {
                 f.Id,
