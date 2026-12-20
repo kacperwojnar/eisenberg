@@ -44,6 +44,8 @@ public sealed class StoredFile
     public string StatusText { get; set; } = "";
     public bool? ContentUnderstandingEnabled { get; set; }
     public string? Reading { get; set; }
+    /// <summary>SHA-256 of the uploaded bytes. The same user uploading the same bytes again gets the existing file.</summary>
+    public string ContentSha256 { get; set; } = "";
     public Organization Organization { get; set; } = null!;
 }
 
