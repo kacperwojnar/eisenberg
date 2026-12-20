@@ -12,7 +12,10 @@ public static class ServiceHealth
             return (false, "database unavailable");
         if (!await KafkaReachableAsync(kafkaBootstrap, cancellationToken))
             return (false, "kafka unavailable");
-        return (true, "ok");
+        var waiting = await db.KafkaOutbox.CountAsync(row => row.PublishedAt == null, cancellationToken);
+        if (waiting > 500)
+            return (false, "kafka outbox is behind");
+        return (true, waiting == 0 ? "ok" : $"ok, {waiting} event(s) waiting for Kafka");
     }
 
     public static async Task<bool> KafkaReachableAsync(string? bootstrap, CancellationToken cancellationToken)

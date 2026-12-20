@@ -36,7 +36,7 @@ static class RecordEndpoints
                 }));
         });
 
-        app.MapGet("/form-instances", async (HttpContext http, EisenbergDb db) =>
+        app.MapGet("/form-instances", async (string? q, HttpContext http, EisenbergDb db) =>
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -50,6 +50,12 @@ static class RecordEndpoints
                     .ToListAsync())
                 .Where(instance => pairs.Contains((instance.OrganizationId, instance.ModelId)))
                 .ToList();
+            var search = q?.Trim() ?? "";
+            if (search.Length > 0)
+                instances = instances.Where(instance =>
+                    instance.Label.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                    instance.TypeName.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                    instance.ValuesJson.Contains(search, StringComparison.OrdinalIgnoreCase)).ToList();
             var runtimes = await Runtimes.LoadAsync(db, modelIds);
             var orgs = await db.Organizations.Where(org => organizationIds.Contains(org.Id)).ToDictionaryAsync(org => org.Id, org => org.Name);
             return Results.Json(new
@@ -71,6 +77,8 @@ static class RecordEndpoints
                         instance.SubclassName,
                         instance.Label,
                         instance.Generated,
+                        instance.NeedsReview,
+                        missing = InstanceShape.Parse(instance.ReviewJson),
                         instance.UpdatedAt,
                         values = InstanceShape.Parse(instance.ValuesJson),
                         sources = InstanceShape.Parse(instance.SourcesJson),
@@ -88,7 +96,7 @@ static class RecordEndpoints
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
             var instance = await db.Instances.SingleOrDefaultAsync(item => item.Id == id);
             if (instance is null) return Results.NotFound();
-            if (!user.Memberships.Any(membership => membership.OrganizationId == instance.OrganizationId))
+            if (!Access.CanEdit(user, instance.OrganizationId))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             if (await CurrentAsync(db, instance.OrganizationId, instance.ModelId) is null)
                 return Results.Conflict(Publication.RetiredText);
@@ -102,6 +110,8 @@ static class RecordEndpoints
             instance.SourcesJson = KeepSources(instance.SourcesJson, instance.ValuesJson, edited);
             instance.ValuesJson = InstanceShape.Serialize(edited);
             instance.Generated = false;
+            instance.NeedsReview = false;
+            instance.ReviewJson = "[]";
             instance.UpdatedAt = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync();
             return Results.NoContent();
@@ -111,7 +121,7 @@ static class RecordEndpoints
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
-            if (!user.Memberships.Any(membership => membership.OrganizationId == body.OrganizationId))
+            if (!Access.CanEdit(user, body.OrganizationId))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             if (await CurrentAsync(db, body.OrganizationId, body.ModelId) is null)
                 return Results.BadRequest("The model is not published to this organization.");
@@ -152,7 +162,7 @@ static class RecordEndpoints
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
             var instance = await db.Instances.SingleOrDefaultAsync(item => item.Id == id);
             if (instance is null) return Results.NotFound();
-            if (!user.Memberships.Any(membership => membership.OrganizationId == instance.OrganizationId))
+            if (!Access.CanEdit(user, instance.OrganizationId))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             db.Instances.Remove(instance);
             await db.SaveChangesAsync();
@@ -165,10 +175,12 @@ static class RecordEndpoints
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
             var instance = await db.Instances.AsNoTracking().SingleOrDefaultAsync(item => item.Id == id);
             if (instance is null) return Results.NotFound("The record no longer exists. Reload the list.");
-            if (!user.Memberships.Any(membership => membership.OrganizationId == instance.OrganizationId))
+            if (!Access.CanFill(user, instance.OrganizationId))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             var row = await CurrentAsync(db, instance.OrganizationId, instance.ModelId);
             if (row is null) return Results.Conflict(Publication.RetiredText);
+            if (instance.NeedsReview)
+                return Results.Conflict("This record is missing required values. Correct it before filling.");
             if (row.Frozen && FreezeMode.Normalize(row.FrozenMode) == FreezeMode.Block)
                 return Results.Json(new { frozen = true, mode = FreezeMode.Block, message = Publication.BlockedText, formId = row.FormId }, statusCode: StatusCodes.Status423Locked);
             var runtime = await Runtimes.OneAsync(db, instance.ModelId);

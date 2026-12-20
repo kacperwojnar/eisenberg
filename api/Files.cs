@@ -72,14 +72,24 @@ static class FileEndpoints
             var form = await request.ReadFormAsync();
             if (!Guid.TryParse(form["organizationId"], out var organizationId))
                 return Results.BadRequest("organizationId is required.");
-            if (!user.Memberships.Any(m => m.OrganizationId == organizationId))
+            if (!Access.CanUpload(user, organizationId))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
+            if (!RequestLimits.Allow($"upload:{user.Id}", 30, TimeSpan.FromMinutes(10)))
+                return Results.Json("Too many uploads. Wait a few minutes and try again.", statusCode: StatusCodes.Status429TooManyRequests);
             var uploaded = form.Files.FirstOrDefault();
             if (uploaded is null) return Results.BadRequest("A file is required.");
             if (uploaded.Length == 0) return Results.BadRequest("The file is empty.");
             if (uploaded.Length > MaxUploadBytes) return Results.BadRequest("The file is larger than 25 MB.");
             if (!AllowedUpload(uploaded.FileName, uploaded.ContentType))
                 return Results.BadRequest("Upload a PDF, an image, or a text document.");
+
+            string hash;
+            await using (var content = uploaded.OpenReadStream())
+                hash = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(content));
+            var existing = await db.Files.AsNoTracking().SingleOrDefaultAsync(f =>
+                f.UploadedByUserId == user.Id && f.OrganizationId == organizationId && f.ContentSha256 == hash);
+            if (existing is not null)
+                return Results.Json(new { existing.Id, existing.Status, duplicate = true });
 
             // Some browsers send a full client path; only the name is kept.
             var name = Path.GetFileName(uploaded.FileName.Replace('\\', '/').Split('/').Last()).Trim();
@@ -93,7 +103,8 @@ static class FileEndpoints
                 OriginalFileName = name,
                 UploadedAt = DateTimeOffset.UtcNow,
                 Status = "stored",
-                StatusText = "Waiting to be read."
+                StatusText = "Waiting to be read.",
+                ContentSha256 = hash
             };
             file.StorageLocation = await store.SaveAsync(file.Id, uploaded);
             try
@@ -118,7 +129,7 @@ static class FileEndpoints
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
             var file = await db.Files.SingleOrDefaultAsync(f => f.Id == id);
             if (file is null) return Results.NotFound();
-            if (!user.Memberships.Any(m => m.OrganizationId == file.OrganizationId) || file.UploadedByUserId != user.Id)
+            if (!Access.CanUpload(user, file.OrganizationId) || file.UploadedByUserId != user.Id)
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             // The row and the message commit together; the worker then clears the index and rebuilds the records.
             db.Files.Remove(file);

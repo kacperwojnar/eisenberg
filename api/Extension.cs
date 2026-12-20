@@ -24,11 +24,46 @@ static class ExtensionEndpoints
         });
 
         // Create and read only. There is no update and no delete for a filled-form note, ever.
+        app.MapGet("/fill-sessions", async (HttpContext http, EisenbergDb db) =>
+        {
+            var user = Auth.Current(http);
+            if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var rows = await db.FillSessions.AsNoTracking().Where(session => session.UserId == user.Id)
+                .OrderByDescending(session => session.UpdatedAt).Take(200).ToListAsync();
+            return Results.Json(rows.Select(session => new { session.Id, session.OrganizationId, session.FormId, session.InstanceId, session.Step, session.UpdatedAt }));
+        });
+
+        app.MapPost("/fill-sessions", async (FillSessionBody body, HttpContext http, EisenbergDb db) =>
+        {
+            var user = Auth.Current(http);
+            if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
+            if (!Access.CanFill(user, body.OrganizationId))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            if (body.Step < 1) return Results.BadRequest("The step is required.");
+            var session = await db.FillSessions.SingleOrDefaultAsync(item => item.UserId == user.Id && item.InstanceId == body.InstanceId);
+            if (session is null)
+            {
+                session = new FillSession
+                {
+                    Id = Guid.NewGuid(),
+                    OrganizationId = body.OrganizationId,
+                    UserId = user.Id,
+                    FormId = body.FormId,
+                    InstanceId = body.InstanceId
+                };
+                db.FillSessions.Add(session);
+            }
+            session.Step = body.Step;
+            session.UpdatedAt = DateTimeOffset.UtcNow;
+            await db.SaveChangesAsync();
+            return Results.Json(new { session.Id, session.Step });
+        });
+
         app.MapPost("/filled-forms", async (SummaryBody body, HttpContext http, EisenbergDb db) =>
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
-            if (!user.Memberships.Any(m => m.OrganizationId == body.OrganizationId))
+            if (!Access.CanFill(user, body.OrganizationId))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             var summary = body.Summary?.Trim() ?? "";
             if (summary.Length == 0) return Results.BadRequest("The summary is required.");
@@ -55,7 +90,7 @@ static class ExtensionEndpoints
         {
             var user = Auth.Current(http);
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
-            if (!user.Memberships.Any(membership => membership.OrganizationId == body.OrganizationId))
+            if (!Access.CanFill(user, body.OrganizationId))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             var publishedHere = await db.FormPublications.AnyAsync(item => item.FormId == body.FormId && item.OrganizationId == body.OrganizationId);
             if (!publishedHere) return Results.BadRequest("That form is not published to this organization.");
@@ -77,22 +112,37 @@ static class ExtensionEndpoints
             return Results.Json(new { duplicate = false });
         });
 
-        app.MapPost("/chat", async (MessageBody body, HttpContext http, FoundryChatClient chat, CancellationToken cancellationToken) =>
+        app.MapPost("/chat", async (MessageBody body, HttpContext http, EisenbergDb db, FoundryChatClient chat, DocumentLookup documents, CancellationToken cancellationToken) =>
         {
             if (!Auth.IsUser(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var user = Auth.Current(http);
+            if (!RequestLimits.Allow($"chat:{user.Id}", 20, TimeSpan.FromMinutes(10)))
+                return Results.Json(new { reply = "Too many questions. Wait a few minutes and try again." }, statusCode: StatusCodes.Status429TooManyRequests);
             var message = body.Message?.Trim() ?? "";
             if (message.Length == 0) return Results.BadRequest("Write a message.");
             if (message.Length > 8000) return Results.BadRequest("The message is longer than 8000 characters.");
-            var reply = await chat.ReplyAsync(message, cancellationToken);
-            return Results.Json(new { reply });
+            var organizationIds = user.Memberships.Select(membership => membership.OrganizationId).ToArray();
+            var hits = await documents.SearchAsync(organizationIds, message, cancellationToken);
+            var reply = await chat.ReplyAsync(message, hits, cancellationToken);
+            Usage.Record(db, "chat", organizationIds.Length == 1 ? organizationIds[0] : null, user.Id);
+            await db.SaveChangesAsync(cancellationToken);
+            return Results.Json(new
+            {
+                reply,
+                sources = hits.Select(hit => new { hit.FileName, hit.Page })
+            });
         });
 
-        app.MapPost("/computer-use", async (ComputerUseBody body, HttpContext http, FoundryChatClient chat, CancellationToken cancellationToken) =>
+        app.MapPost("/computer-use", async (ComputerUseBody body, HttpContext http, EisenbergDb db, FoundryChatClient chat, CancellationToken cancellationToken) =>
         {
             if (!Auth.IsUser(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            if (!RequestLimits.Allow($"computer-use:{Auth.Current(http).Id}", 40, TimeSpan.FromMinutes(10)))
+                return Results.Json(new { found = false }, statusCode: StatusCodes.Status429TooManyRequests);
             if (string.IsNullOrWhiteSpace(body.Screenshot) || string.IsNullOrWhiteSpace(body.PageLabel))
                 return Results.BadRequest("A screenshot and the text of the control are required.");
             var point = await chat.PointAsync(body.Screenshot, body.PageLabel, body.MediaType, cancellationToken);
+            Usage.Record(db, "computer-use", null, Auth.Current(http).Id);
+            await db.SaveChangesAsync(cancellationToken);
             return point is null ? Results.Json(new { found = false }) : Results.Json(new { found = true, x = point.Value.X, y = point.Value.Y });
         });
     }
@@ -105,14 +155,17 @@ sealed class FoundryChatClient(IConfiguration configuration, HttpClient http, IL
     private string Deployment =>
         string.IsNullOrWhiteSpace(configuration["FOUNDRY_CHAT_DEPLOYMENT"]) ? "claude-haiku-5-5" : configuration["FOUNDRY_CHAT_DEPLOYMENT"]!;
 
-    public async Task<string> ReplyAsync(string message, CancellationToken cancellationToken)
+    public async Task<string> ReplyAsync(string message, IReadOnlyList<DocumentHit> hits, CancellationToken cancellationToken)
     {
+        var context = hits.Count == 0
+            ? "No document fragment matched this question."
+            : string.Join("\n\n", hits.Select((hit, index) => $"[{index + 1}] {hit.FileName}{(hit.Page is int page ? $", page {page}" : "")}: {hit.Text}"));
         var text = await SendAsync(new
         {
             model = Deployment,
             max_tokens = 1024,
-            system = "You help a person who is filling in a web form with the eisenberg browser extension. Answer briefly and plainly. You cannot see their documents or the page unless they paste it.",
-            messages = new[] { new { role = "user", content = message } }
+            system = "You help a person who is filling in a web form with the eisenberg browser extension. Answer briefly and plainly. Use the document fragments when they answer the question, and name the file. If the fragments do not contain the answer, say so. You cannot see the open page unless the person pastes it.",
+            messages = new[] { new { role = "user", content = $"Question:\n{message}\n\nDocument fragments:\n{context}" } }
         }, cancellationToken);
         return text ?? "The model call failed. Try again in a moment.";
     }
@@ -193,3 +246,4 @@ sealed record SummaryBody(Guid OrganizationId, string? Summary, string? FormAddr
 sealed record MessageBody(string? Message);
 sealed record FormChangeBody(Guid OrganizationId, Guid FormId, string? Text);
 sealed record ComputerUseBody(string? Screenshot, string? PageLabel, string? MediaType);
+sealed record FillSessionBody(Guid OrganizationId, Guid FormId, Guid InstanceId, int Step);

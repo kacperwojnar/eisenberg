@@ -18,6 +18,8 @@ type Instance = {
   subclassName: string | null;
   label: string;
   generated: boolean;
+  needsReview?: boolean;
+  missing?: string[] | null;
   values: Record<string, string> | null;
   sources: Record<string, Source> | null;
   properties: Property[];
@@ -93,10 +95,11 @@ export default function InstancesPage() {
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [query, setQuery] = useState("");
   const selectedRef = useRef<Instance | null>(null);
 
   async function load() {
-    const body = await api<{ instances: Instance[] }>("/form-instances");
+    const body = await api<{ instances: Instance[] }>(query.trim() ? `/form-instances?q=${encodeURIComponent(query.trim())}` : "/form-instances");
     setInstances(body.instances);
     const published = await api<PublishedModel[]>("/published-models");
     setModels(published);
@@ -108,23 +111,46 @@ export default function InstancesPage() {
     load().catch((e: Error) => setError(e.message));
   }, []);
 
-  // Records are rebuilt in the background after an upload or a publication. Reload when the change feed moves,
-  // unless a record is open for editing.
+  // Records are rebuilt in the background after an upload or a publication. The stream says when the
+  // change feed moves. Polling stays as the fallback if the stream cannot be opened.
   useEffect(() => {
     let latest: number | null = null;
     let stopped = false;
-    async function check() {
-      const body = await api<{ latest: number }>(`/records-changes?after=${latest ?? 0}`);
+    const controller = new AbortController();
+    async function refresh(next: number) {
       if (stopped) return;
-      if (latest !== null && body.latest > latest && !selectedRef.current) {
+      if (latest !== null && next > latest && !selectedRef.current) {
         await load();
         setNotice("Records were rebuilt. The list is up to date.");
       }
-      latest = body.latest;
+      latest = next;
     }
-    check().catch(() => {});
-    const timer = setInterval(() => check().catch(() => {}), 15000);
-    return () => { stopped = true; clearInterval(timer); };
+    async function listen() {
+      const token = (await import("../../lib/api")).signInToken();
+      const response = await fetch("/backend/records-changes/stream", { headers: token ? { Authorization: `Bearer ${token}` } : {}, signal: controller.signal });
+      if (!response.ok || !response.body) throw new Error("stream");
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      while (!stopped) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buffer += decoder.decode(chunk.value, { stream: true });
+        const parts = buffer.split("\n\n");
+        buffer = parts.pop() ?? "";
+        for (const part of parts) {
+          const line = part.split("\n").find((item) => item.startsWith("data: "));
+          if (line) await refresh(Number(line.slice(6)));
+        }
+      }
+    }
+    listen().catch(() => {
+      const timer = setInterval(() => {
+        api<{ latest: number }>(`/records-changes?after=${latest ?? 0}`).then((body) => refresh(body.latest)).catch(() => {});
+      }, 15000);
+      controller.signal.addEventListener("abort", () => clearInterval(timer));
+    });
+    return () => { stopped = true; controller.abort(); };
   }, []);
 
   useEffect(() => { selectedRef.current = selected; }, [selected]);
@@ -230,6 +256,10 @@ export default function InstancesPage() {
         </p>
       ))}
       {models.length === 0 && <p>No form is published to your organizations yet. The admin publishes forms; records appear here after that.</p>}
+      <form className="row" onSubmit={(event) => { event.preventDefault(); load().catch((e: Error) => setError(e.message)); }}>
+        <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search records" aria-label="Search records" />
+        <button type="submit">Search</button>
+      </form>
 
       {models.length > 0 && model && (
         adding ? (
@@ -290,7 +320,7 @@ export default function InstancesPage() {
                   <li key={instance.id}>
                     <button type="button" aria-pressed={selected?.id === instance.id} onClick={() => { setAdding(false); open(instance); }}>
                       <strong>{instance.label || instance.typeName}</strong>
-                      <span>{instance.subclassName || instance.typeName}{instance.generated ? "" : " · corrected or added by hand"}</span>
+                      <span>{instance.subclassName || instance.typeName}{instance.generated ? "" : " · corrected or added by hand"}{instance.needsReview ? " · needs review" : ""}</span>
                     </button>
                   </li>
                 ))}

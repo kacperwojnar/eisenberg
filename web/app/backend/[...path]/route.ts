@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 
 export const dynamic = "force-dynamic";
 
-const forwarded = ["authorization", "content-type", "accept"];
+const forwarded = ["authorization", "content-type", "accept", "x-correlation-id"];
 
 async function proxy(request: NextRequest, path: string[]) {
   if (path.some((part) => part === ".." || part.includes("\\") || part.includes(":")))
@@ -26,6 +26,11 @@ async function proxy(request: NextRequest, path: string[]) {
   const out = new Headers();
   const type = response.headers.get("content-type");
   if (type) out.set("content-type", type);
+  const correlation = response.headers.get("x-correlation-id");
+  if (correlation) out.set("x-correlation-id", correlation);
+  // A change stream must reach the browser as it arrives. Buffering it would hold the page until the stream ends.
+  if (type?.includes("text/event-stream"))
+    return new Response(response.body, { status: response.status, headers: out });
   return new Response(response.status === 204 ? null : await response.arrayBuffer(), {
     status: response.status,
     headers: out

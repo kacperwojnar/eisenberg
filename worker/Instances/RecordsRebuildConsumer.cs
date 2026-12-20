@@ -45,6 +45,8 @@ sealed class RecordsRebuildConsumer(EisenbergDb db, InstanceBuilder instances, I
             RecordsRebuildFaultConsumer.Record(db, earlier, request, status, null);
             KafkaOutbox.Enqueue(db, KafkaTopics.Records, request.OrganizationId.ToString(), DomainEventTypes.RecordsRebuilt,
                 new RecordsRebuiltFact(request.RequestId, request.OrganizationId, request.FormId, request.ModelId, status, count));
+            if (status == RebuildStatus.Done)
+                Usage.Record(db, "records-rebuild", request.OrganizationId, null);
             await db.SaveChangesAsync(cancellationToken);
             logger.LogInformation("Rebuild {RequestId} for organization {OrganizationId}: {Status}, {Count} records", request.RequestId, request.OrganizationId, status, count);
         }

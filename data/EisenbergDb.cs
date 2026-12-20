@@ -28,6 +28,8 @@ public sealed class EisenbergDb(DbContextOptions<EisenbergDb> options) : DbConte
     public DbSet<AuditEntry> AuditEntries => Set<AuditEntry>();
     public DbSet<KafkaOutboxMessage> KafkaOutbox => Set<KafkaOutboxMessage>();
     public DbSet<ProcessedKafkaEvent> ProcessedKafkaEvents => Set<ProcessedKafkaEvent>();
+    public DbSet<UsageEvent> UsageEvents => Set<UsageEvent>();
+    public DbSet<FillSession> FillSessions => Set<FillSession>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -44,6 +46,7 @@ public sealed class EisenbergDb(DbContextOptions<EisenbergDb> options) : DbConte
             .HasOne(f => f.Organization)
             .WithMany()
             .HasForeignKey(f => f.OrganizationId);
+        modelBuilder.Entity<StoredFile>().HasIndex(f => new { f.UploadedByUserId, f.OrganizationId, f.ContentSha256 });
 
         modelBuilder.Entity<InterpretationRun>()
             .HasOne(r => r.Form)
@@ -68,6 +71,8 @@ public sealed class EisenbergDb(DbContextOptions<EisenbergDb> options) : DbConte
         modelBuilder.Entity<FormInstance>().Property(i => i.ValuesJson).HasColumnType("jsonb");
         modelBuilder.Entity<FormInstance>().Property(i => i.SourcesJson).HasColumnType("jsonb");
         modelBuilder.Entity<FormInstance>().HasIndex(i => new { i.OrganizationId, i.ModelId });
+        modelBuilder.Entity<FormInstance>().Property(i => i.ReviewJson).HasColumnType("jsonb");
+        modelBuilder.Entity<FillSession>().HasIndex(s => new { s.UserId, s.InstanceId }).IsUnique();
         modelBuilder.Entity<FormChangeReport>().HasIndex(r => r.HandledAt);
         // MassTransit's transactional outbox and inbox: InboxState, OutboxMessage, OutboxState.
         modelBuilder.AddInboxStateEntity();
@@ -93,6 +98,8 @@ public sealed class EisenbergDb(DbContextOptions<EisenbergDb> options) : DbConte
         modelBuilder.Entity<KafkaOutboxMessage>().Property(m => m.PayloadJson).HasColumnType("jsonb");
         modelBuilder.Entity<KafkaOutboxMessage>().HasIndex(m => m.PublishedAt);
         modelBuilder.Entity<ProcessedKafkaEvent>().ToTable("ProcessedKafkaEvents");
+        modelBuilder.Entity<UsageEvent>().HasIndex(e => e.At);
+        modelBuilder.Entity<UsageEvent>().HasIndex(e => new { e.OrganizationId, e.Kind });
         modelBuilder.Entity<FormDefinition>().HasIndex(f => f.ArchivedAt);
     }
 }

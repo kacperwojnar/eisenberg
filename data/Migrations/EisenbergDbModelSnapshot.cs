@@ -144,6 +144,38 @@ namespace Eisenberg.Data.Migrations
                     b.ToTable("ChoiceLists");
                 });
 
+            modelBuilder.Entity("Eisenberg.Data.FillSession", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("FormId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("InstanceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Step")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "InstanceId")
+                        .IsUnique();
+
+                    b.ToTable("FillSessions");
+                });
+
             modelBuilder.Entity("Eisenberg.Data.FilledFormInfo", b =>
                 {
                     b.Property<Guid>("Id")
@@ -240,6 +272,12 @@ namespace Eisenberg.Data.Migrations
                     b.Property<string>("FillFrozenMode")
                         .HasColumnType("text");
 
+                    b.Property<DateTimeOffset?>("PageCheckedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("PageFingerprint")
+                        .HasColumnType("text");
+
                     b.Property<Guid?>("PublishedModelId")
                         .HasColumnType("uuid");
 
@@ -269,8 +307,15 @@ namespace Eisenberg.Data.Migrations
                     b.Property<Guid>("ModelId")
                         .HasColumnType("uuid");
 
+                    b.Property<bool>("NeedsReview")
+                        .HasColumnType("boolean");
+
                     b.Property<Guid>("OrganizationId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("ReviewJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
 
                     b.Property<string>("SourcesJson")
                         .IsRequired()
@@ -461,6 +506,15 @@ namespace Eisenberg.Data.Migrations
 
                     b.Property<Guid>("OrganizationId")
                         .HasColumnType("uuid");
+
+                    b.Property<bool>("CanEdit")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("CanFill")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("CanUpload")
+                        .HasColumnType("boolean");
 
                     b.HasKey("UserId", "OrganizationId");
 
@@ -753,6 +807,10 @@ namespace Eisenberg.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<string>("ContentSha256")
+                        .IsRequired()
+                        .HasColumnType("text");
+
                     b.Property<bool?>("ContentUnderstandingEnabled")
                         .HasColumnType("boolean");
 
@@ -788,7 +846,40 @@ namespace Eisenberg.Data.Migrations
 
                     b.HasIndex("OrganizationId");
 
+                    b.HasIndex("UploadedByUserId", "OrganizationId", "ContentSha256");
+
                     b.ToTable("Files");
+                });
+
+            modelBuilder.Entity("Eisenberg.Data.UsageEvent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("At")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("OrganizationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Units")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("At");
+
+                    b.HasIndex("OrganizationId", "Kind");
+
+                    b.ToTable("UsageEvents");
                 });
 
             modelBuilder.Entity("MassTransit.EntityFrameworkCoreIntegration.InboxState", b =>

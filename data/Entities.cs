@@ -22,6 +22,12 @@ public sealed class Membership
 {
     public Guid UserId { get; set; }
     public Guid OrganizationId { get; set; }
+    /// <summary>May upload and delete their own files in this organization.</summary>
+    public bool CanUpload { get; set; } = true;
+    /// <summary>May correct, add and delete records in this organization.</summary>
+    public bool CanEdit { get; set; } = true;
+    /// <summary>May fill a form from a record of this organization.</summary>
+    public bool CanFill { get; set; } = true;
     public AppUser User { get; set; } = null!;
     public Organization Organization { get; set; } = null!;
 }
@@ -38,6 +44,8 @@ public sealed class StoredFile
     public string StatusText { get; set; } = "";
     public bool? ContentUnderstandingEnabled { get; set; }
     public string? Reading { get; set; }
+    /// <summary>SHA-256 of the uploaded bytes. The same user uploading the same bytes again gets the existing file.</summary>
+    public string ContentSha256 { get; set; } = "";
     public Organization Organization { get; set; } = null!;
 }
 
@@ -89,6 +97,9 @@ public sealed class FormDefinition
     public Guid? PublishedModelId { get; set; }
     /// <summary>Set when the admin archives the form. An archived form is not published and cannot be filled.</summary>
     public DateTimeOffset? ArchivedAt { get; set; }
+    /// <summary>Hash of the public page the last time the process worker checked it. Empty until the first check.</summary>
+    public string? PageFingerprint { get; set; }
+    public DateTimeOffset? PageCheckedAt { get; set; }
     /// <summary>Set while a reinterpretation process holds the form. See <see cref="FreezeMode"/>.</summary>
     public Guid? FillFrozenByProcessId { get; set; }
     public DateTimeOffset? FillFrozenAt { get; set; }
@@ -186,6 +197,9 @@ public sealed class FormInstance
     public string ValuesJson { get; set; } = "{}";
     public string SourcesJson { get; set; } = "{}";
     public bool Generated { get; set; } = true;
+    /// <summary>True when a required property is still empty. The record is kept for review and cannot be filled.</summary>
+    public bool NeedsReview { get; set; }
+    public string ReviewJson { get; set; } = "[]";
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
 }

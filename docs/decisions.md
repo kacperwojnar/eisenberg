@@ -93,3 +93,29 @@ These are the choices made where the product plan left a question open. Each one
 45. An interpretation saves its actions after every step. When the interpretation worker starts, a run that already saved actions is queued again and the new browser session repeats those actions. A run with no saved actions is still marked failed.
 
 46. `GET /health` on the API and each worker checks the database and that Kafka accepts a TCP connection.
+
+47. A membership says whether that person may upload, edit records, and fill, in that organization. Seeing records stays open to every member. A new membership starts with all three allowed.
+
+48. `POST /chat` searches Qdrant for fragments of the caller's organizations and sends those fragments to the model. The answer names the files it used. The API reads the index and does not write it. `QDRANT_URL` and `QDRANT_API_KEY` are required on the API for that search.
+
+49. The records page listens to `GET /records-changes/stream`. The website proxy streams that response. Polling `GET /records-changes` stays for the extension and as a fallback.
+
+50. An admin can remove records whose model is no longer published. Until then those records stay in the database, unused.
+
+51. The process worker checks the public address of each published form every 6 hours. A changed page becomes an admin notice. A page that cannot be fetched is left alone.
+
+52. Chat is limited to 20 calls per user in 10 minutes, and the screenshot lookup to 40. Each API response carries `X-Correlation-Id`.
+
+53. Each chat question, screenshot lookup, finished document read and finished record rebuild writes one `UsageEvents` row. The activity page shows the counts for the last 30 days. This counts work. It does not bill it.
+
+54. An upload stores the SHA-256 of the bytes. When the same user uploads the same bytes again to the same organization, the API returns the existing file and does not store a second copy.
+
+55. A generated record that is only missing required values is kept and marked for review. A record with a wrong type, date or choice is still dropped. A record that needs review cannot be filled until the user saves a correction.
+
+56. After a fill, the extension stores the step number for that user and record. The values are not stored. The filled-forms page shows that progress.
+
+57. An admin can compare two models of the same form and download the audit log as CSV.
+
+58. Health fails when more than 500 Kafka outbox rows are still unpublished. A smaller backlog is reported and the process stays healthy.
+
+59. `GET /form-instances?q=` keeps records whose label, type or values contain the text. A user may upload at most 30 files in 10 minutes.

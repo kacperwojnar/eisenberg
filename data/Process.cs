@@ -84,6 +84,29 @@ public sealed class RecordsChange
     public DateTimeOffset ChangedAt { get; set; }
 }
 
+/// <summary>How far a user got filling one record. The entered values are not stored.</summary>
+public sealed class FillSession
+{
+    public Guid Id { get; set; }
+    public Guid OrganizationId { get; set; }
+    public Guid UserId { get; set; }
+    public Guid FormId { get; set; }
+    public Guid InstanceId { get; set; }
+    public int Step { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; }
+}
+
+/// <summary>One counted use of a paid or limited step: a chat question, a screenshot lookup, a document read, or a record rebuild.</summary>
+public sealed class UsageEvent
+{
+    public Guid Id { get; set; }
+    public Guid? OrganizationId { get; set; }
+    public Guid? UserId { get; set; }
+    public string Kind { get; set; } = "";
+    public int Units { get; set; } = 1;
+    public DateTimeOffset At { get; set; }
+}
+
 public sealed class AuditEntry
 {
     public Guid Id { get; set; }

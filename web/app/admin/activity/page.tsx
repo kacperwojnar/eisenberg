@@ -17,6 +17,7 @@ type Rebuild = {
 };
 type AuditEntry = { id: string; at: string; kind: string; text: string; organizationName: string; formId: string | null; address: string };
 type FormRow = { id: string; address: string };
+type UsageRow = { organizationId: string | null; organizationName: string; kind: string; units: number };
 
 const rebuildStatus: Record<string, string> = {
   done: "Rebuilt",
@@ -30,16 +31,20 @@ export default function ActivityPage() {
   const [formId, setFormId] = useState("");
   const [rebuilds, setRebuilds] = useState<Rebuild[]>([]);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
+  const [usage, setUsage] = useState<UsageRow[]>([]);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
 
   const load = useCallback(async () => {
     const query = formId ? `?formId=${formId}` : "";
-    const [nextRebuilds, nextAudit] = await Promise.all([
+    const [nextRebuilds, nextAudit, nextUsage] = await Promise.all([
       api<Rebuild[]>(`/admin/rebuilds${query}`),
-      api<AuditEntry[]>("/admin/audit?take=300")
+      api<AuditEntry[]>("/admin/audit?take=300"),
+      api<UsageRow[]>("/admin/usage")
     ]);
     setRebuilds(nextRebuilds);
     setAudit(formId ? nextAudit.filter((entry) => entry.formId === formId) : nextAudit);
+    setUsage(nextUsage);
   }, [formId]);
 
   useEffect(() => {
@@ -61,6 +66,31 @@ export default function ActivityPage() {
       <h1>Activity</h1>
       <p className="note">Records are rebuilt in the background when a model is published, when a document is imported or deleted, and when a reinterpretation skips the migration for an organization. A failed rebuild is tried again after 1, 2, 4 and 8 minutes before it is marked failed here and on the overview.</p>
       {error && <p className="failed">{error}</p>}
+      {notice && <p className="note">{notice}</p>}
+      <p>
+        <button type="button" onClick={() => {
+          setError("");
+          api<{ removed: number }>("/admin/records/retire", { method: "POST" })
+            .then((body) => { setNotice(`Removed ${body.removed} record(s) of models that are no longer published.`); return load(); })
+            .catch((e: Error) => setError(e.message));
+        }}>Remove records of unpublished models</button>
+        {" "}
+        <button type="button" onClick={() => {
+          const token = sessionStorage.getItem("eisenberg-token") || "";
+          fetch("/backend/admin/audit.csv", { headers: token ? { Authorization: `Bearer ${token}` } : {} })
+            .then(async (response) => {
+              if (!response.ok) throw new Error("The audit log could not be downloaded.");
+              const blob = await response.blob();
+              const url = URL.createObjectURL(blob);
+              const link = document.createElement("a");
+              link.href = url;
+              link.download = "audit.csv";
+              link.click();
+              URL.revokeObjectURL(url);
+            })
+            .catch((e: Error) => setError(e.message));
+        }}>Download the audit log</button>
+      </p>
       <label className="row">
         Form
         <select value={formId} onChange={(e) => setFormId(e.target.value)}>
@@ -87,6 +117,23 @@ export default function ActivityPage() {
               </tr>
             ))}
             {rebuilds.length === 0 && <tr><td colSpan={5}>No rebuilds yet.</td></tr>}
+          </tbody>
+        </table>
+      </section>
+
+      <section>
+        <h2>Usage in the last 30 days</h2>
+        <table>
+          <thead><tr><th>Organization</th><th>Kind</th><th>Count</th></tr></thead>
+          <tbody>
+            {usage.map((row) => (
+              <tr key={`${row.organizationId ?? "none"}:${row.kind}`}>
+                <td>{row.organizationName || "No organization"}</td>
+                <td>{row.kind}</td>
+                <td>{row.units}</td>
+              </tr>
+            ))}
+            {usage.length === 0 && <tr><td colSpan={3}>Nothing counted yet.</td></tr>}
           </tbody>
         </table>
       </section>

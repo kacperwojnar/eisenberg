@@ -11,6 +11,7 @@ type User = {
   disabled: boolean;
   contentUnderstandingEnabled: boolean | null;
   organizationIds: string[];
+  memberships: { organizationId: string; canUpload: boolean; canEdit: boolean; canFill: boolean }[];
 };
 
 export default function UsersPage() {
@@ -110,10 +111,13 @@ export default function UsersPage() {
                 <td>{user.email}{user.disabled ? " (disabled)" : ""}</td>
                 <td>{user.role}</td>
                 <td>
-                  {user.organizationIds.map((organizationId) => (
-                    <span key={organizationId} className="row">
-                      {nameOf(organizationId)}
-                      <button type="button" onClick={() => run(() => api(`/users/${user.id}/organizations/${organizationId}`, { method: "DELETE" }), "Membership removed.")}>Remove</button>
+                  {(user.memberships ?? user.organizationIds.map((organizationId) => ({ organizationId, canUpload: true, canEdit: true, canFill: true }))).map((membership) => (
+                    <span key={membership.organizationId} className="row">
+                      {nameOf(membership.organizationId)}
+                      <label><input type="checkbox" checked={membership.canUpload} onChange={(e) => run(() => api(`/users/${user.id}/organizations/${membership.organizationId}`, { method: "PUT", body: JSON.stringify({ canUpload: e.target.checked, canEdit: membership.canEdit, canFill: membership.canFill }) }), "Access saved.")} /> upload</label>
+                      <label><input type="checkbox" checked={membership.canEdit} onChange={(e) => run(() => api(`/users/${user.id}/organizations/${membership.organizationId}`, { method: "PUT", body: JSON.stringify({ canUpload: membership.canUpload, canEdit: e.target.checked, canFill: membership.canFill }) }), "Access saved.")} /> edit</label>
+                      <label><input type="checkbox" checked={membership.canFill} onChange={(e) => run(() => api(`/users/${user.id}/organizations/${membership.organizationId}`, { method: "PUT", body: JSON.stringify({ canUpload: membership.canUpload, canEdit: membership.canEdit, canFill: e.target.checked }) }), "Access saved.")} /> fill</label>
+                      <button type="button" onClick={() => run(() => api(`/users/${user.id}/organizations/${membership.organizationId}`, { method: "DELETE" }), "Membership removed.")}>Remove</button>
                     </span>
                   ))}
                   {user.organizationIds.length === 0 && "none"}

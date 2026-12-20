@@ -276,6 +276,10 @@ fill.addEventListener("click", async () => {
 
     const entered = outcome.filter((item) => !["not found", "hidden", "not accepted by the page"].includes(item.status));
     if (entered.length > 0) {
+      await call("/fill-sessions", {
+        method: "POST",
+        body: { organizationId: record.organizationId, formId: plan.formId, instanceId: record.id, step: current.number }
+      }).catch(() => null);
       await call("/filled-forms", {
         method: "POST",
         body: {
@@ -464,7 +468,13 @@ document.getElementById("chat").addEventListener("submit", async (event) => {
   reply.textContent = "Asking.";
   try {
     const response = await call("/chat", { method: "POST", body: { message: text } });
-    reply.textContent = response.ok ? (await response.json()).reply : await errorText(response);
+    if (!response.ok) {
+      reply.textContent = await errorText(response);
+    } else {
+      const body = await response.json();
+      const sources = (body.sources || []).map((source) => source.page ? `${source.fileName}, page ${source.page}` : source.fileName).filter(Boolean);
+      reply.textContent = sources.length ? `${body.reply}\n\n${sources.join("\n")}` : body.reply;
+    }
     if (response.ok) message.value = "";
   } catch (error) {
     reply.textContent = error.message;

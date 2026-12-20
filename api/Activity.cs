@@ -74,6 +74,47 @@ static class ActivityEndpoints
             return Results.Json(new { waiting, failed, settings, formChanges = changes, processes, notices, failedFiles });
         });
 
+        // Records of a model that is no longer published are kept until an admin removes them.
+        app.MapPost("/admin/records/retire", async (HttpContext http, EisenbergDb db) =>
+        {
+            if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var published = await db.Forms.Where(f => f.PublishedModelId != null && f.ArchivedAt == null).Select(f => f.PublishedModelId!.Value).ToListAsync();
+            var old = await db.Instances.Where(instance => !published.Contains(instance.ModelId)).ToListAsync();
+            db.Instances.RemoveRange(old);
+            await db.SaveChangesAsync();
+            return Results.Json(new { removed = old.Count });
+        });
+
+        app.MapGet("/admin/audit.csv", async (HttpContext http, EisenbergDb db) =>
+        {
+            if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var rows = await db.AuditEntries.AsNoTracking().OrderByDescending(entry => entry.At).Take(2000).ToListAsync();
+            var csv = new System.Text.StringBuilder("at,kind,text\n");
+            foreach (var row in rows)
+                csv.Append(row.At.UtcDateTime.ToString("O")).Append(',').Append(Csv(row.Kind)).Append(',').Append(Csv(row.Text)).Append('\n');
+            return Results.Text(csv.ToString(), "text/csv");
+        });
+
+        app.MapGet("/admin/usage", async (HttpContext http, EisenbergDb db) =>
+        {
+            if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var since = DateTimeOffset.UtcNow.AddDays(-30);
+            var rows = await db.UsageEvents.AsNoTracking().Where(e => e.At >= since).ToListAsync();
+            var names = await db.Organizations.ToDictionaryAsync(o => o.Id, o => o.Name);
+            var grouped = rows
+                .GroupBy(e => new { e.OrganizationId, e.Kind })
+                .Select(group => new
+                {
+                    group.Key.OrganizationId,
+                    organizationName = group.Key.OrganizationId is Guid id ? names.GetValueOrDefault(id) ?? "" : "",
+                    group.Key.Kind,
+                    units = group.Sum(e => e.Units)
+                })
+                .OrderBy(row => row.organizationName).ThenBy(row => row.Kind)
+                .ToList();
+            return Results.Json(grouped);
+        });
+
         app.MapGet("/admin/audit", async (int? take, HttpContext http, EisenbergDb db) =>
         {
             if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -94,4 +135,6 @@ static class ActivityEndpoints
             }));
         });
     }
+
+    private static string Csv(string value) => "\"" + value.Replace("\"", "\"\"") + "\"";
 }
