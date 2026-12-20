@@ -9,7 +9,7 @@ using Microsoft.IdentityModel.Tokens;
 /// Who is calling. A bearer token from Microsoft Entra External ID is required, and its email must
 /// belong to a user. The API refuses to start without ENTRA_TENANT_ID and ENTRA_API_CLIENT_ID.
 /// </summary>
-static class Auth
+public static class Auth
 {
     private static readonly string[] Open = ["/auth", "/health"];
 

@@ -123,3 +123,5 @@ These are the choices made where the product plan left a question open. Each one
 60. An organization can name properties a record must have before it can be filled. The settings text stays the description users read. An admin can try a failed rebuild again; the retry is a new request.
 
 61. An admin can list records of every organization, including ones that need review. A user can search their own files by file name or by text in the reading.
+
+62. The public HTTP door is the `api` gateway. It routes to six services: `identity`, `documents`, `records`, `fill`, `forms` and `activity`. Each service signs in the caller itself. The gateway holds no database and no service keys. The website and the extension still call one API address.

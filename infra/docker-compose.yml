@@ -76,10 +76,108 @@ services:
       dockerfile: api/Dockerfile
     environment:
       ASPNETCORE_URLS: http://+:5000
+      IDENTITY_URL: http://identity:5101
+      DOCUMENTS_URL: http://documents:5102
+      RECORDS_URL: http://records:5103
+      FILL_URL: http://fill:5104
+      FORMS_URL: http://forms:5105
+      ACTIVITY_URL: http://activity:5106
+    depends_on:
+      - identity
+      - documents
+      - records
+      - fill
+      - forms
+      - activity
+    restart: unless-stopped
+
+  identity:
+    build:
+      context: ..
+      dockerfile: infra/service.Dockerfile
+      args:
+        PROJECT: identity
+        CSPROJ: Eisenberg.Identity.csproj
+        DLL: Eisenberg.Identity.dll
+    environment:
+      ASPNETCORE_URLS: http://+:5101
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      KAFKA_BOOTSTRAP: kafka:9092
+      ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:?Set ENTRA_TENANT_ID}
+      ENTRA_API_CLIENT_ID: ${ENTRA_API_CLIENT_ID:?Set ENTRA_API_CLIENT_ID}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:?Set ADMIN_EMAILS}
+      WEB_ORIGIN: https://${SITE_HOST}
+      APPLICATIONINSIGHTS_CONNECTION_STRING: ${APPLICATIONINSIGHTS_CONNECTION_STRING:?Set APPLICATIONINSIGHTS_CONNECTION_STRING}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
+
+  documents:
+    build:
+      context: ..
+      dockerfile: infra/service.Dockerfile
+      args:
+        PROJECT: documents
+        CSPROJ: Eisenberg.Documents.csproj
+        DLL: Eisenberg.Documents.dll
+    environment:
+      ASPNETCORE_URLS: http://+:5102
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
       KAFKA_BOOTSTRAP: kafka:9092
       BLOB_CONNECTION_STRING: ${BLOB_CONNECTION_STRING:?Set BLOB_CONNECTION_STRING}
+      ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:?Set ENTRA_TENANT_ID}
+      ENTRA_API_CLIENT_ID: ${ENTRA_API_CLIENT_ID:?Set ENTRA_API_CLIENT_ID}
+      WEB_ORIGIN: https://${SITE_HOST}
+      APPLICATIONINSIGHTS_CONNECTION_STRING: ${APPLICATIONINSIGHTS_CONNECTION_STRING:?Set APPLICATIONINSIGHTS_CONNECTION_STRING}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
+
+  records:
+    build:
+      context: ..
+      dockerfile: infra/service.Dockerfile
+      args:
+        PROJECT: records
+        CSPROJ: Eisenberg.Records.csproj
+        DLL: Eisenberg.Records.dll
+    environment:
+      ASPNETCORE_URLS: http://+:5103
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      KAFKA_BOOTSTRAP: kafka:9092
+      ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:?Set ENTRA_TENANT_ID}
+      ENTRA_API_CLIENT_ID: ${ENTRA_API_CLIENT_ID:?Set ENTRA_API_CLIENT_ID}
+      WEB_ORIGIN: https://${SITE_HOST}
+      APPLICATIONINSIGHTS_CONNECTION_STRING: ${APPLICATIONINSIGHTS_CONNECTION_STRING:?Set APPLICATIONINSIGHTS_CONNECTION_STRING}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
+
+  fill:
+    build:
+      context: ..
+      dockerfile: infra/service.Dockerfile
+      args:
+        PROJECT: fill
+        CSPROJ: Eisenberg.Fill.csproj
+        DLL: Eisenberg.Fill.dll
+    environment:
+      ASPNETCORE_URLS: http://+:5104
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      KAFKA_BOOTSTRAP: kafka:9092
       FOUNDRY_ENDPOINT: ${FOUNDRY_ENDPOINT:?Set FOUNDRY_ENDPOINT}
       FOUNDRY_API_KEY: ${FOUNDRY_API_KEY:?Set FOUNDRY_API_KEY}
       FOUNDRY_CHAT_DEPLOYMENT: ${FOUNDRY_CHAT_DEPLOYMENT:-claude-haiku-5-5}
@@ -88,7 +186,55 @@ services:
       QDRANT_API_KEY: ${QDRANT_API_KEY:?Set QDRANT_API_KEY}
       ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:?Set ENTRA_TENANT_ID}
       ENTRA_API_CLIENT_ID: ${ENTRA_API_CLIENT_ID:?Set ENTRA_API_CLIENT_ID}
-      ADMIN_EMAILS: ${ADMIN_EMAILS:?Set ADMIN_EMAILS}
+      WEB_ORIGIN: https://${SITE_HOST}
+      APPLICATIONINSIGHTS_CONNECTION_STRING: ${APPLICATIONINSIGHTS_CONNECTION_STRING:?Set APPLICATIONINSIGHTS_CONNECTION_STRING}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
+
+  forms:
+    build:
+      context: ..
+      dockerfile: infra/service.Dockerfile
+      args:
+        PROJECT: forms
+        CSPROJ: Eisenberg.Forms.csproj
+        DLL: Eisenberg.Forms.dll
+    environment:
+      ASPNETCORE_URLS: http://+:5105
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      KAFKA_BOOTSTRAP: kafka:9092
+      BLOB_CONNECTION_STRING: ${BLOB_CONNECTION_STRING:?Set BLOB_CONNECTION_STRING}
+      ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:?Set ENTRA_TENANT_ID}
+      ENTRA_API_CLIENT_ID: ${ENTRA_API_CLIENT_ID:?Set ENTRA_API_CLIENT_ID}
+      WEB_ORIGIN: https://${SITE_HOST}
+      APPLICATIONINSIGHTS_CONNECTION_STRING: ${APPLICATIONINSIGHTS_CONNECTION_STRING:?Set APPLICATIONINSIGHTS_CONNECTION_STRING}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    restart: unless-stopped
+
+  activity:
+    build:
+      context: ..
+      dockerfile: infra/service.Dockerfile
+      args:
+        PROJECT: activity
+        CSPROJ: Eisenberg.Activity.csproj
+        DLL: Eisenberg.Activity.dll
+    environment:
+      ASPNETCORE_URLS: http://+:5106
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      KAFKA_BOOTSTRAP: kafka:9092
+      ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:?Set ENTRA_TENANT_ID}
+      ENTRA_API_CLIENT_ID: ${ENTRA_API_CLIENT_ID:?Set ENTRA_API_CLIENT_ID}
       WEB_ORIGIN: https://${SITE_HOST}
       APPLICATIONINSIGHTS_CONNECTION_STRING: ${APPLICATIONINSIGHTS_CONNECTION_STRING:?Set APPLICATIONINSIGHTS_CONNECTION_STRING}
     depends_on:

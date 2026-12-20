@@ -17,7 +17,8 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - run: dotnet test tests/Eisenberg.Tests.csproj --nologo
+      - run: dotnet build eisenberg.slnx --nologo
+      - run: dotnet test tests/Eisenberg.Tests.csproj --nologo --no-build
       - run: npm ci
         working-directory: web
       - run: npx tsc --noEmit

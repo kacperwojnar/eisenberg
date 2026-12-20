@@ -1,0 +1,86 @@
+using Eisenberg.Data;
+using Eisenberg.Data.Messaging;
+using Azure.Monitor.OpenTelemetry.AspNetCore;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Diagnostics;
+using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+namespace Eisenberg.Host;
+
+/// <summary>The HTTP pipeline every service shares: settings, database, bus, sign-in, health and errors.</summary>
+public static class ServiceHost
+{
+    public static WebApplicationBuilder Create(string[] args, string name, params string[] required)
+    {
+        var builder = WebApplication.CreateBuilder(args);
+        builder.Configuration.AddEnvironmentVariables();
+        RequiredSettings.Check(builder.Configuration, name,
+            ["DATABASE_URL", "RABBITMQ_URL", "KAFKA_BOOTSTRAP", "ENTRA_TENANT_ID", "ENTRA_API_CLIENT_ID", "WEB_ORIGIN", "APPLICATIONINSIGHTS_CONNECTION_STRING", .. required]);
+        builder.Services.AddOpenTelemetry().UseAzureMonitor();
+        builder.Services.AddDbContext<EisenbergDb>(options =>
+            options.UseNpgsql(ConnectionStrings.ToNpgsql(builder.Configuration["DATABASE_URL"]!)));
+        builder.Services.AddEisenbergBus(builder.Configuration);
+        var webOrigin = builder.Configuration["WEB_ORIGIN"]!.Trim().TrimEnd('/');
+        builder.Services.AddCors(options =>
+        {
+            options.AddDefaultPolicy(policy =>
+                policy.SetIsOriginAllowed(origin =>
+                        origin.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(origin.TrimEnd('/'), webOrigin, StringComparison.OrdinalIgnoreCase))
+                    .AllowAnyHeader()
+                    .AllowAnyMethod());
+        });
+        return builder;
+    }
+
+    public static async Task UsePipelineAsync(WebApplication app, bool seed)
+    {
+        app.UseExceptionHandler(errors => errors.Run(async context =>
+        {
+            var error = context.Features.Get<IExceptionHandlerFeature>()?.Error;
+            var status = error switch
+            {
+                BadHttpRequestException bad => bad.StatusCode,
+                DbUpdateConcurrencyException => StatusCodes.Status409Conflict,
+                _ => StatusCodes.Status500InternalServerError
+            };
+            context.Response.StatusCode = status;
+            context.Response.ContentType = "text/plain; charset=utf-8";
+            await context.Response.WriteAsync(status switch
+            {
+                StatusCodes.Status409Conflict => "Someone else changed this at the same time. Reload and try again.",
+                < 500 => error?.Message ?? "The request was not understood.",
+                _ => "Something went wrong on the server. The error was logged."
+            });
+        }));
+        app.UseCors();
+        app.Use(async (context, next) =>
+        {
+            var correlation = context.Request.Headers["X-Correlation-Id"].ToString();
+            if (string.IsNullOrWhiteSpace(correlation)) correlation = Guid.NewGuid().ToString("N");
+            context.Response.Headers["X-Correlation-Id"] = correlation;
+            using (context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("Eisenberg").BeginScope(new Dictionary<string, object> { ["CorrelationId"] = correlation }))
+                await next();
+        });
+        if (seed) await Seed.EnsureAsync(app.Services, app.Configuration);
+        else
+        {
+            await using var scope = app.Services.CreateAsyncScope();
+            await scope.ServiceProvider.GetRequiredService<EisenbergDb>().Database.MigrateAsync();
+        }
+        app.UseEisenbergAuth();
+        app.MapGet("/health", async (EisenbergDb db, IConfiguration configuration, CancellationToken cancellationToken) =>
+        {
+            var health = await ServiceHealth.CheckAsync(db, configuration["KAFKA_BOOTSTRAP"], cancellationToken);
+            return health.Ok
+                ? Results.Json(new { status = health.Detail })
+                : Results.Json(new { status = health.Detail }, statusCode: StatusCodes.Status503ServiceUnavailable);
+        });
+    }
+
+    public static Task RunAsync(WebApplication app) => app.RunAsync();
+}
