@@ -28,7 +28,7 @@ static class ActivityEndpoints
                 .Select(run => new { run.Id, run.FormId, run.Status, run.StatusText, run.CreatedAt })
                 .ToListAsync();
             var failed = runs.GroupBy(run => run.FormId).Select(group => group.First())
-                .Where(run => run.Status is RunStatus.Failed or RunStatus.NotConnected)
+                .Where(run => run.Status == RunStatus.Failed)
                 .Select(run => new
                 {
                     formId = run.FormId,

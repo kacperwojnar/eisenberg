@@ -1,16 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { api, authConfiguration, signInToken, type Me } from "../lib/api";
+import { api, signInToken, type Me } from "../lib/api";
 
 export default function Home() {
   const [message, setMessage] = useState("Opening eisenberg.");
 
   useEffect(() => {
     async function start() {
-      const config = await authConfiguration();
-      if (config.mode === "none") return;
-      if (config.mode === "entra" && !signInToken()) {
+      if (!signInToken()) {
         window.location.replace("/login");
         return;
       }

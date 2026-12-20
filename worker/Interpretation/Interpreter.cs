@@ -20,19 +20,6 @@ sealed class Interpreter(IServiceProvider services, IConfiguration configuration
         if (run is null || run.Status != RunStatus.Running)
             return;
 
-        var missing = new[] { "PLAYWRIGHT_MCP_URL", "PLAYWRIGHT_MCP_API_KEY", "FOUNDRY_ENDPOINT", "FOUNDRY_API_KEY" }
-            .Where(name => string.IsNullOrWhiteSpace(configuration[name])).ToList();
-        if (missing.Count > 0)
-        {
-            run.Status = RunStatus.NotConnected;
-            run.StatusText = "Not connected. Empty settings: " + string.Join(", ", missing) + ".";
-            run.FinishedAt = DateTimeOffset.UtcNow;
-            run.ReportJson = new JsonObject { ["stoppedBecause"] = "not-connected", ["missingSettings"] = new JsonArray(missing.Select(name => (JsonNode?)name).ToArray()) }.ToJsonString();
-            await bus.Publish(new InterpretationFinished(run.Id, run.FormId, false, null, run.StatusText, run.Form.FillFrozenByProcessId), cancellationToken);
-            await db.SaveChangesAsync(cancellationToken);
-            return;
-        }
-
         var settings = new PassSettings(
             Number("INTERPRETATION_MAX_ACTIONS", 400),
             TimeSpan.FromMinutes(Number("INTERPRETATION_MAX_MINUTES", 60)),
@@ -44,7 +31,7 @@ sealed class Interpreter(IServiceProvider services, IConfiguration configuration
         var http = httpFactory.CreateClient("interpretation");
         var agent = ChatModels.Create(http, endpoint, apiKey, agentDeployment);
         var builder = ChatModels.Create(http, endpoint, apiKey, builderDeployment);
-        var recorder = new RunRecorder(db, bus, run, StoredFiles.Root(configuration["FILE_STORAGE_ROOT"]), configuration["BLOB_CONNECTION_STRING"]);
+        var recorder = new RunRecorder(db, bus, run, configuration["BLOB_CONNECTION_STRING"]!);
         var ledger = new Ledger();
         var clock = Stopwatch.StartNew();
         BrowserSession? session = null;
@@ -151,12 +138,12 @@ sealed class Interpreter(IServiceProvider services, IConfiguration configuration
 /// Keeps the screenshots, inventories and actions of a run. They go where the uploaded files go (Blob
 /// when connected, the shared folder otherwise), so the API can serve them in any deployment.
 /// </summary>
-sealed class RunRecorder(EisenbergDb db, IPublishEndpoint bus, InterpretationRun run, string storageRoot, string? blobConnection) : IRunRecorder
+sealed class RunRecorder(EisenbergDb db, IPublishEndpoint bus, InterpretationRun run, string blobConnection) : IRunRecorder
 {
     private int _sequence;
 
     private Task<string> StoreAsync(string name, byte[] bytes, CancellationToken cancellationToken) =>
-        StoredFiles.SaveAsync(blobConnection, storageRoot, $"runs/{run.Id}/{name}", new MemoryStream(bytes), cancellationToken);
+        StoredFiles.SaveAsync(blobConnection, $"runs/{run.Id}/{name}", new MemoryStream(bytes), cancellationToken);
 
     public async Task OnStateAsync(PageState state, McpImage? screenshot, CancellationToken cancellationToken)
     {

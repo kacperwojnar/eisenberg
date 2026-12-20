@@ -1,3 +1,4 @@
+using Azure.Monitor.OpenTelemetry.AspNetCore;
 using Eisenberg.Data;
 using Eisenberg.Data.Messaging;
 using Eisenberg.Worker;
@@ -8,14 +9,17 @@ using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.AddEnvironmentVariables();
-var databaseUrl = builder.Configuration["DATABASE_URL"];
-if (string.IsNullOrWhiteSpace(databaseUrl))
-    throw new InvalidOperationException("DATABASE_URL is required.");
-if (!EisenbergBus.IsConfigured(builder.Configuration))
-    throw new InvalidOperationException("RABBITMQ_URL is required.");
+RequiredSettings.Check(builder.Configuration, "The worker",
+    "DATABASE_URL", "RABBITMQ_URL", "BLOB_CONNECTION_STRING",
+    "FOUNDRY_ENDPOINT", "FOUNDRY_API_KEY",
+    "CONTENT_UNDERSTANDING_ENDPOINT", "CONTENT_UNDERSTANDING_API_KEY",
+    "QDRANT_URL", "QDRANT_API_KEY",
+    "PLAYWRIGHT_MCP_URL", "PLAYWRIGHT_MCP_API_KEY",
+    "APPLICATIONINSIGHTS_CONNECTION_STRING");
 
+builder.Services.AddOpenTelemetry().UseAzureMonitor();
 builder.Services.AddDbContext<EisenbergDb>(options =>
-    options.UseNpgsql(ConnectionStrings.ToNpgsql(databaseUrl)));
+    options.UseNpgsql(ConnectionStrings.ToNpgsql(builder.Configuration["DATABASE_URL"]!)));
 builder.Services.AddHttpClient();
 builder.Services.AddHttpClient("interpretation", client => client.Timeout = TimeSpan.FromMinutes(6));
 builder.Services.AddSingleton<Interpreter>();
@@ -25,10 +29,10 @@ builder.Services.AddWorkerMessaging(builder.Configuration);
 
 var app = builder.Build();
 
-// The interpretation runner reads the runs table as soon as the host starts, so the schema has to exist
-// first. The API does the same; the advisory lock in Schema lets whichever starts first create it.
+// The interpretation runner reads the runs table as soon as the host starts, so the schema has to be
+// current first. The API does the same; EF Core's migration lock lets whichever starts first apply them.
 await using (var scope = app.Services.CreateAsyncScope())
-    await Schema.EnsureAsync(scope.ServiceProvider.GetRequiredService<EisenbergDb>());
+    await scope.ServiceProvider.GetRequiredService<EisenbergDb>().Database.MigrateAsync();
 
 // The worker has no public site. This endpoint is only for container and Kubernetes health checks.
 app.MapGet("/health", async (EisenbergDb db, CancellationToken cancellationToken) =>

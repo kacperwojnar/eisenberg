@@ -14,6 +14,7 @@ static class WorkerMessaging
 {
     public const string FileUploadedQueue = "file-uploaded";
     public const string FileDeletedQueue = "file-deleted";
+    public const string FormArchivedQueue = "form-archived";
     public const string InterpretationQueue = "form-interpretation-requested";
     public const string RebuildQueue = "organization-records-rebuild-requested";
     public const string ReinterpretationQueue = "form-reinterpretation";
@@ -48,6 +49,7 @@ static class WorkerMessaging
                 e.ConcurrentMessageLimit = 4;
             });
             x.AddConsumer<FileDeletedConsumer>().Endpoint(e => e.Name = FileDeletedQueue);
+            x.AddConsumer<FormArchivedConsumer>().Endpoint(e => e.Name = FormArchivedQueue);
             x.AddConsumer<InterpretationConsumer>().Endpoint(e =>
             {
                 e.Name = InterpretationQueue;

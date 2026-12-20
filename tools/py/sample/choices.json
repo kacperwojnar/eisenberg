@@ -1,7 +1,0 @@
-[
-  {
-    "id": "fuel",
-    "complete": true,
-    "choices": [{ "value": "petrol", "text": "Benzyna" }]
-  }
-]

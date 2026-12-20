@@ -35,7 +35,6 @@ sealed class FileUploadedConsumer(EisenbergDb db, IConfiguration configuration, 
 
         try
         {
-            var localRead = false;
             if (string.IsNullOrWhiteSpace(file.Reading))
             {
                 var global = await db.GlobalContentUnderstanding.SingleAsync(cancellationToken);
@@ -48,50 +47,25 @@ sealed class FileUploadedConsumer(EisenbergDb db, IConfiguration configuration, 
                     await db.SaveChangesAsync(cancellationToken);
                     return;
                 }
-                if (ContentUnderstandingConfigured())
+                try
                 {
-                    try
-                    {
-                        file.Reading = await ReadAsync(file.StorageLocation, cancellationToken);
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException && context.Message.Attempt < MaxReadAttempts)
-                    {
-                        var delay = ReadRetryDelay();
-                        logger.LogWarning(ex, "Reading {FileId} failed (attempt {Attempt}); trying again in {Delay}", fileId, context.Message.Attempt, delay);
-                        file.Status = "stored";
-                        file.StatusText = $"Reading failed ({Short(ex.Message)}). Trying again at {DateTimeOffset.UtcNow + delay:HH:mm} UTC, attempt {context.Message.Attempt + 1} of {MaxReadAttempts}.";
-                        await db.SaveChangesAsync(cancellationToken);
-                        await context.SchedulePublish(delay, new FileUploaded(fileId, context.Message.Attempt + 1), cancellationToken);
-                        return;
-                    }
+                    file.Reading = await ReadAsync(file.StorageLocation, cancellationToken);
                 }
-                else
+                catch (Exception ex) when (ex is not OperationCanceledException && context.Message.Attempt < MaxReadAttempts)
                 {
-                    file.Reading = await TryLocalTextAsync(file, cancellationToken);
-                    localRead = file.Reading is not null;
-                    if (!localRead)
-                    {
-                        file.Status = "stored";
-                        file.StatusText = "Content Understanding is not connected, and this file is not plain text.";
-                        await db.SaveChangesAsync(cancellationToken);
-                        return;
-                    }
+                    var delay = ReadRetryDelay();
+                    logger.LogWarning(ex, "Reading {FileId} failed (attempt {Attempt}); trying again in {Delay}", fileId, context.Message.Attempt, delay);
+                    file.Status = "stored";
+                    file.StatusText = $"Reading failed ({Short(ex.Message)}). Trying again at {DateTimeOffset.UtcNow + delay:HH:mm} UTC, attempt {context.Message.Attempt + 1} of {MaxReadAttempts}.";
+                    await db.SaveChangesAsync(cancellationToken);
+                    await context.SchedulePublish(delay, new FileUploaded(fileId, context.Message.Attempt + 1), cancellationToken);
+                    return;
                 }
             }
 
-            if (index.CanWrite)
-            {
-                await index.WriteAsync(file, cancellationToken);
-                file.Status = "ready";
-                file.StatusText = localRead ? "Read locally and indexed." : "Read and indexed.";
-            }
-            else
-            {
-                file.Status = "stored";
-                file.StatusText = localRead
-                    ? "Read locally. Content Understanding is not connected. Indexing did not run because Foundry or Qdrant is not connected."
-                    : "Read. Indexing did not run because Foundry or Qdrant is not connected.";
-            }
+            await index.WriteAsync(file, cancellationToken);
+            file.Status = "ready";
+            file.StatusText = "Read and indexed.";
             await db.SaveChangesAsync(cancellationToken);
 
             foreach (var request in await Rebuilds.ForOrganizationAsync(db, file.OrganizationId, cancellationToken))
@@ -108,38 +82,6 @@ sealed class FileUploadedConsumer(EisenbergDb db, IConfiguration configuration, 
 
     private static string Short(string text, int length = 120) => text.Length > length ? text[..length] : text;
 
-    private async Task<string?> TryLocalTextAsync(StoredFile file, CancellationToken cancellationToken)
-    {
-        var extension = Path.GetExtension(file.OriginalFileName).ToLowerInvariant();
-        if (extension is ".pdf" or ".png" or ".jpg" or ".jpeg" or ".gif" or ".webp" or ".bmp" or ".tif" or ".tiff" or ".heic"
-            or ".zip" or ".docx" or ".xlsx" or ".pptx" or ".doc" or ".xls" or ".ppt" or ".odt" or ".rtf")
-            return null;
-        await using var stream = await StoredFiles.OpenReadAsync(configuration["BLOB_CONNECTION_STRING"], file.StorageLocation, cancellationToken);
-        using var memory = new MemoryStream();
-        await stream.CopyToAsync(memory, cancellationToken);
-        var bytes = memory.ToArray();
-        if (bytes.Length == 0 || bytes.Length > 1_000_000 || bytes.Contains((byte)0))
-            return null;
-        try
-        {
-            var text = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(bytes).Trim().TrimStart('﻿');
-            if (text.Length == 0) return null;
-            return JsonSerializer.Serialize(new
-            {
-                text,
-                segments = new[] { new { page = 1, text, location = "local text" } }
-            });
-        }
-        catch (DecoderFallbackException)
-        {
-            return null;
-        }
-    }
-
-    private bool ContentUnderstandingConfigured() =>
-        !string.IsNullOrWhiteSpace(configuration["CONTENT_UNDERSTANDING_ENDPOINT"]) &&
-        !string.IsNullOrWhiteSpace(configuration["CONTENT_UNDERSTANDING_API_KEY"]);
-
     private async Task<string> ReadAsync(string path, CancellationToken cancellationToken)
     {
         var http = httpFactory.CreateClient();
@@ -148,7 +90,7 @@ sealed class FileUploadedConsumer(EisenbergDb db, IConfiguration configuration, 
         var analyze = endpoint.Contains("/analyzers/", StringComparison.OrdinalIgnoreCase)
             ? endpoint
             : endpoint + "/contentunderstanding/analyzers/prebuilt-document:analyze?api-version=2025-05-01-preview";
-        await using var stream = await StoredFiles.OpenReadAsync(configuration["BLOB_CONNECTION_STRING"], path, cancellationToken);
+        await using var stream = await StoredFiles.OpenReadAsync(configuration["BLOB_CONNECTION_STRING"]!, path, cancellationToken);
         using var content = new StreamContent(stream);
         content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
         using var request = new HttpRequestMessage(HttpMethod.Post, analyze);

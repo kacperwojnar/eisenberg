@@ -7,9 +7,16 @@
   <ItemGroup>
     <PackageReference Include="Azure.Storage.Blobs" Version="12.25.0" />
     <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.0" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.0">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.0" />
     <PackageReference Include="MassTransit" Version="8.5.12" />
     <PackageReference Include="MassTransit.EntityFrameworkCore" Version="8.5.12" />
     <PackageReference Include="MassTransit.RabbitMQ" Version="8.5.12" />
+    <!-- Only for the EF design tools above, whose dependencies pull vulnerable 9.0.0 builds of these. -->
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="11.0.1" PrivateAssets="all" />
+    <PackageReference Include="System.Security.Cryptography.Xml" Version="11.0.1" PrivateAssets="all" />
   </ItemGroup>
 </Project>

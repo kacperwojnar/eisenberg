@@ -154,13 +154,11 @@ static class DirectoryEndpoints
             return Results.NoContent();
         });
 
-        app.MapGet("/content-understanding", async (HttpContext http, EisenbergDb db, IConfiguration configuration) =>
+        app.MapGet("/content-understanding", async (HttpContext http, EisenbergDb db) =>
         {
             if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
             var global = await db.GlobalContentUnderstanding.SingleAsync();
-            var connected = !string.IsNullOrWhiteSpace(configuration["CONTENT_UNDERSTANDING_ENDPOINT"])
-                && !string.IsNullOrWhiteSpace(configuration["CONTENT_UNDERSTANDING_API_KEY"]);
-            return Results.Json(new { global.Enabled, connected });
+            return Results.Json(new { global.Enabled });
         });
 
         // Changing a switch reads again every file it may now allow. A file that already has a reading keeps it.
@@ -220,8 +218,7 @@ static class DirectoryEndpoints
             return Results.Json(new { queued });
         });
 
-        // Drops the stored reading and reads the file again, for example after Content Understanding was
-        // connected for a file that was read locally, or after every retry of a read failed.
+        // Drops the stored reading and reads the file again, for example after every retry of a read failed.
         app.MapPost("/admin/files/{id:guid}/read", async (Guid id, HttpContext http, EisenbergDb db, IPublishEndpoint bus) =>
         {
             if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);

@@ -152,7 +152,7 @@ flowchart LR
     Worker --> DB
 ```
 
-The website and the extension never receive the keys for Foundry, Blob, Qdrant, RabbitMQ, or the Playwright workspace. The browser does not call the API at an address compiled into the page. It calls the website, and the website container forwards that call to `API_BASE_URL`. `PUBLIC_API_URL` is the address the extension uses, copied from the website when the user opens it. `WEB_ORIGIN` is the public address of the website, and the API allows that origin besides localhost and the extension.
+The website and the extension never receive the keys for Foundry, Blob, Qdrant, RabbitMQ, or the Playwright workspace. The browser does not call the API at an address compiled into the page. It calls the website, and the website container forwards that call to `API_BASE_URL`. `PUBLIC_API_URL` is the address the extension uses, copied from the website when the user opens it. `WEB_ORIGIN` is the public address of the website, and the API allows only that origin and the extension.
 
 Outside the three containers, the worker is the one that talks to the document and browser services. The API stores bytes and checks Entra tokens. Neither service creates those accounts.
 
@@ -190,7 +190,7 @@ Messaging is MassTransit 8.5 over RabbitMQ, with a transactional outbox in Postg
 | `sign-in-deadline-scheduler`, `live-view-closer`, `sign-in-deadline-notifier` | The 15-minute sign-in deadline, a scheduled message with two listeners. |
 | `admin-notice`, `records-rebuild-fault` | Notices for the admin overview, and rebuilds that failed after every retry. |
 
-The broker needs the RabbitMQ delayed-message exchange plugin. `infra/rabbitmq/Dockerfile` builds a broker with the plugin, and the local Compose file uses it.
+The broker needs the RabbitMQ delayed-message exchange plugin. `infra/rabbitmq/Dockerfile` builds a broker with the plugin, and `infra/docker-compose.yml` runs it on the server.
 
 ## What each part owns
 
@@ -228,81 +228,86 @@ flowchart LR
     Embed --> Qdrant
 ```
 
-**Haiku walks the form.** During an interpretation the worker keeps the ledger of what is still unchecked. Each turn it sends that state to the deployment named by `FOUNDRY_AGENT_DEPLOYMENT`. When the variable is empty, the name is `claude-haiku-5-5`. Haiku answers with the next action. The worker performs it in the Playwright workspace and runs the inventory script. Haiku does not hold the browser, and there is no hosted Foundry agent in this path. The pass does not start at all when the endpoint, the key, or the Playwright workspace is missing. The run is then marked not connected.
+**Haiku walks the form.** During an interpretation the worker keeps the ledger of what is still unchecked. Each turn it sends that state to the deployment named by `FOUNDRY_AGENT_DEPLOYMENT`. When the variable is empty, the name is `claude-haiku-5-5`. Haiku answers with the next action. The worker performs it in the Playwright workspace and runs the inventory script. Haiku does not hold the browser, and there is no hosted Foundry agent in this path.
 
 **Sonnet builds the model.** When the pass has a recorded structure, the worker calls the deployment named by `FOUNDRY_MODEL_DEPLOYMENT`. When the variable is empty, the name is `claude-sonnet-5-5`. The call contains the page structure and the admin's description. Values that were already filled in on the page are not included. Sonnet returns the types, the properties, and the choice lists. The worker checks that draft before the admin sees it.
 
 **Haiku builds the records.** After documents have been read, the worker calls the deployment named by `FOUNDRY_CHAT_DEPLOYMENT`, again `claude-haiku-5-5` when the variable is empty. The call contains the published model, its choice lists, and the readings of the whole set of documents for that organization. Haiku returns every record it can build, including which subclass each one is. This call does not go through the chat endpoint.
 
-**Haiku serves the extension.** The API uses that same chat deployment for two smaller calls. `POST /chat` sends one message and returns the text. Only the extension may call it, and the website has no chat. If the endpoint or the key is empty, the answer is the fixed sentence "The model is not connected." When a control cannot be found in the page, the extension posts a screenshot. The API asks Haiku for a point, and the extension clicks it. With no Foundry connection that call returns no point.
+**Haiku serves the extension.** The API uses that same chat deployment for two smaller calls. `POST /chat` sends one message and returns the text. Only the extension may call it, and the website has no chat. When a control cannot be found in the page, the extension posts a screenshot. The API asks Haiku for a point, and the extension clicks it.
 
-**Embeddings are also a Foundry deployment.** The worker writes one vector per fragment of a reading. The deployment name is `FOUNDRY_EMBEDDING_DEPLOYMENT`, and it defaults to `text-embedding-3-large`. Vectors are stored in Qdrant. Foundry has no connector for Qdrant, so the worker does the write. Embeddings run only when the endpoint, the key, and `QDRANT_URL` are all set. Until then the reading is kept, and the records are still built from the whole text rather than from a search.
-
-When the endpoint or the key is empty, none of these calls are made. A plain-text file can still become a reading, and records can still be matched from it locally. A PDF waits. An interpretation does not start. Setting the two Foundry values, and the deployment names only where a default is wrong, is what turns those calls on.
+**Embeddings are also a Foundry deployment.** The worker writes one vector per fragment of a reading. The deployment name is `FOUNDRY_EMBEDDING_DEPLOYMENT`, and it defaults to `text-embedding-3-large`. Vectors are stored in Qdrant. Foundry has no connector for Qdrant, so the worker does the write.
 
 ## Stack
 
 | Concern | What it is, and why it is here |
 |---|---|
 | Screens | React and Next.js. Two roles, admin and user. |
-| Login | Microsoft Entra External ID, because the users are customers. Until both Entra values are set, and only while development login is on, a header selects a seeded admin or a seeded user. `ADMIN_EMAILS` names the first admins of a deployment. |
+| Login | Microsoft Entra External ID, because the users are customers. `ADMIN_EMAILS` names the first admins of a deployment. |
 | Services | .NET 11 and ASP.NET Core, one container each for `api` and `worker`. |
 | Website container | The Next.js application. It is not a microservice. |
-| Database | PostgreSQL through EF Core. Neon when `DATABASE_URL` points there. A Postgres container is the local stand-in. |
-| Queue | RabbitMQ with the delayed-message exchange plugin, through MassTransit 8.5 with the EF Core outbox. Locally it runs in Docker. |
-| File bytes | Azure Blob Storage. A local folder until `BLOB_CONNECTION_STRING` is set. The API and the worker share that folder in the local Compose file. |
+| Database | PostgreSQL on Neon, through EF Core. The schema is EF Core migrations in `data/Migrations`. |
+| Queue | RabbitMQ with the delayed-message exchange plugin, through MassTransit 8.5 with the EF Core outbox. It runs on the server next to the services. |
+| File bytes | Azure Blob Storage. |
 | Reading | Azure Content Understanding, standard mode. Pro mode is not used. |
 | Search index | Qdrant. Foundry cannot write it, so the worker does. Embeddings default to `text-embedding-3-large`. |
 | Models | Haiku 5.5 walks the form, builds records, and looks at a screenshot when a control cannot be found. Sonnet 5.5 builds the model. Both are Foundry deployments. |
 | Remote browser | A Playwright workspace. The worker calls its remote MCP endpoint. The click loop is code in the worker. |
-| Place they run | Docker for the three containers. Kubernetes is the intended place after testing. The cluster itself is not chosen. |
+| Logs and metrics | Application Insights, through OpenTelemetry in the API and the worker. |
+| Place they run | One server with Docker Compose and Caddy for HTTPS. A Kubernetes description is kept for when one server is not enough. |
 
-Empty settings mean that step is not connected. The process still starts. An interpretation without Foundry or the Playwright workspace is marked not connected and stops. A binary file, such as a PDF, stays stored until Content Understanding is connected. A plain-text file can still be read locally, and records can still be matched from that reading, so the rest of the path can be tried before those accounts exist. Haiku replaces that matching as soon as Foundry is set. The application does not create any of those accounts. The names of the settings are in [.env.example](.env.example).
+Every service in this table is required. The application does not create any of those accounts, and it has no stand-in for any of them. The names of the settings are in [.env.example](.env.example).
 
-## Running it
+## Deploying it
 
-### Everything in Docker
+eisenberg runs on one server with Docker: Caddy for HTTPS, the website, the API, the worker, and RabbitMQ. Everything else is a hosted service. There is no local mode: the API and the worker refuse to start while a required setting is empty, and the error lists what is missing.
 
-Locally, Postgres and RabbitMQ come up with the three containers, and the development switch stays available:
+### What has to exist first
+
+| Service | Setting |
+|---|---|
+| A server with Docker and ports 80 and 443 open | `SITE_HOST`, the host name pointing at it |
+| Neon Postgres | `DATABASE_URL` |
+| Azure Blob Storage | `BLOB_CONNECTION_STRING` |
+| Microsoft Foundry with `claude-haiku-5-5`, `claude-sonnet-5-5` and `text-embedding-3-large` | `FOUNDRY_ENDPOINT`, `FOUNDRY_API_KEY` |
+| Azure Content Understanding | `CONTENT_UNDERSTANDING_ENDPOINT`, `CONTENT_UNDERSTANDING_API_KEY` |
+| Qdrant Cloud | `QDRANT_URL`, `QDRANT_API_KEY` |
+| Playwright workspace | `PLAYWRIGHT_MCP_URL`, `PLAYWRIGHT_MCP_API_KEY` |
+| Entra External ID | `ENTRA_TENANT_ID`, `ENTRA_API_CLIENT_ID`, `ADMIN_EMAILS` |
+| Application Insights | `APPLICATIONINSIGHTS_CONNECTION_STRING` |
+
+RabbitMQ is not a hosted service. It runs next to the services, built from `infra/rabbitmq/Dockerfile` with the delayed-message plugin, and keeps its queues and scheduled messages on the `rabbitmq-data` volume. Choose `RABBITMQ_USER` and `RABBITMQ_PASSWORD` yourself.
+
+### Starting it
+
+1. In Entra External ID, register one application of the single-page type with the redirect URI `https://SITE_HOST/login`, and allow the `openid`, `email` and `profile` scopes. The website signs in with authorization code and PKCE and sends the id token to the API.
+2. On the server, clone the repository, copy `.env.example` to `.env`, fill in every value, and run `chmod 600 .env`.
+3. From the repository root:
 
 ```text
-docker compose -f infra/docker-compose.yml up --build
+docker compose --env-file .env -f infra/docker-compose.yml up -d --build
 ```
 
-Open http://localhost:3000. The sidebar switches between the seeded admin (`admin@eisenberg.local`) and the seeded user (`user@eisenberg.local`), who belongs to the two seeded organizations, North and South. RabbitMQ's management page is http://localhost:15672 (user and password `eisenberg`). Service keys are optional: copy `.env.example` to `.env` and fill in what exists. Without them, an interpretation is marked not connected, and plain-text documents are still read locally and matched to records.
+Caddy gets the certificate for `SITE_HOST` from Let's Encrypt on the first request. The website is `https://SITE_HOST` and the API is `https://SITE_HOST/api`. Only Caddy publishes ports. The API and the worker apply the database migrations in `data/Migrations` when they start, whichever comes first. The API then creates the admins named in `ADMIN_EMAILS`; an admin creates organizations and users on the website. A person whose email is not a user gets "This account is not a user".
 
-### Services on the machine
+To update, pull and run the same command again. `GET /api/health` checks the API and its database.
 
-With Postgres and RabbitMQ from the same Compose file (`docker compose -f infra/docker-compose.yml up postgres rabbitmq`), the services run from source. `appsettings.Development.json` already points at those two.
-
-```text
-dotnet run --project api      # http://localhost:5000
-dotnet run --project worker
-cd web && npm ci && npm run dev   # http://localhost:3000
-```
-
-The API and the worker create the database schema when they start, whichever comes first. File bytes and run screenshots go to `data/files` at the repository root until `BLOB_CONNECTION_STRING` is set.
+The same three workloads are described for Kubernetes in [infra/k8s/eisenberg.yaml](infra/k8s/eisenberg.yaml), for when one server is no longer enough. The worker runs as one replica, because record rebuilds run one at a time.
 
 ### The extension
 
-In Chrome or Edge, open the extensions page, turn on developer mode, choose "Load unpacked", and pick the `extension` folder. The options page opens: enter the website address (`http://localhost:3000` locally). Open the website once; the extension takes the account and the API address from it. Then open a published form in a tab, open the side panel, choose a record, and press Fill. A multi-step form is filled one step at a time: move to the next step and press Fill again.
+Publish the `extension` folder to the Chrome Web Store and Edge Add-ons. After installing it, a user opens the options page and enters the website address, `https://SITE_HOST`, then opens the website once; the extension takes the account and the API address from it. Then they open a published form in a tab, open the side panel, choose a record, and press Fill. A multi-step form is filled one step at a time: move to the next step and press Fill again.
 
-### A deployment
+### Changing the database
 
-For a real deployment, development login is off. Postgres, RabbitMQ (with the delayed-message exchange plugin), and the Azure services are expected to already exist. Their addresses are the environment, not this Compose file.
+Entities live in `data`. After changing one, add a migration and commit it with the change:
 
 ```text
-docker compose -f infra/docker-compose.prod.yml up --build -d
+dotnet tool restore
+dotnet ef migrations add <Name> --project data --startup-project data
 ```
 
-Before the first start:
-
-1. In Entra External ID, register one application of the single-page type with the redirect URI `{website}/login`, and allow the `openid`, `email` and `profile` scopes. Put the tenant id and the application (client) id in `ENTRA_TENANT_ID` and `ENTRA_API_CLIENT_ID`. The website signs in with authorization code and PKCE and sends the id token to the API.
-2. Put the email of at least one admin in `ADMIN_EMAILS`. The API creates that admin when it starts; the admin then creates organizations and users on the website. A person whose email is not a user gets "This account is not a user".
-3. Set `PUBLIC_API_URL` (the API address a browser can open) and `WEB_ORIGIN` (the website address, allowed by the API's CORS policy). Users enter the website address in the extension options.
-4. Set `BLOB_CONNECTION_STRING`. Without it the Compose file keeps bytes in a volume shared by `api` and `worker`, which does not work across Kubernetes pods.
-
-The same three workloads are described for Kubernetes in [infra/k8s/eisenberg.yaml](infra/k8s/eisenberg.yaml), with health probes. `GET /health` on the API and on the worker checks the database; `GET /healthz` on the website answers without calling the API. The worker runs as one replica, because record rebuilds run one at a time.
+A test fails when the model and the migrations differ.
 
 ### Tests
 
@@ -312,22 +317,6 @@ cd tools/rehearse && npm ci && node fill.mjs
 ```
 
 The first runs the .NET tests. The second runs the extension's own fill function against a small page and checks that each value reads back.
-
-## Python tools
-
-Three scripts in `tools/py` read what the system already stored. They are not a fourth service, and they do not sit on the path from an upload to a filled page.
-
-```text
-cd tools/py
-pip install -r requirements.txt
-python -m eisenberg_tools.places sample/reading.json --document page.pdf --out places
-python -m eisenberg_tools.score sample
-python -m eisenberg_tools.export_training sample --out training.jsonl
-```
-
-Run these from `tools/py`. That directory is the module root.
-
-`places` draws the polygons from a reading onto the document. Pass `--document file.pdf` or `--document page.png`, and each page is written with the places on it. Without a document it draws the places on a blank page. `score` asks `tools/Eisenberg.Pack` to build the records. That program calls the same `LocalRecords` code the worker uses when Foundry is off, then the script compares the result with `expected.json`. `--foundry` calls Haiku instead, using `FOUNDRY_ENDPOINT` and `FOUNDRY_API_KEY`. `export_training` writes one JSONL line from `corrected.json`, in the shape Foundry supervised training expects. The training itself stays in Foundry.
 
 ## The longer documents
 

@@ -105,19 +105,16 @@ public class ReviewFixesTests
     }
 
     [Fact]
-    public async Task Stored_names_must_stay_inside_the_storage_folder()
+    public async Task Stored_names_must_be_plain_relative_paths()
     {
-        var root = Path.Combine(Path.GetTempPath(), "eisenberg-tests-" + Guid.NewGuid());
-        try
-        {
-            await Assert.ThrowsAsync<ArgumentException>(() => StoredFiles.SaveAsync(null, root, "../escape.txt", new MemoryStream([1])));
-            var saved = await StoredFiles.SaveAsync(null, root, "runs/abc/0001.json", new MemoryStream([1, 2, 3]));
-            Assert.StartsWith(Path.GetFullPath(root), saved);
-            Assert.Equal(3, File.ReadAllBytes(saved).Length);
-        }
-        finally
-        {
-            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
-        }
+        // The name is checked before Blob Storage is contacted, so no account is needed here.
+        await Assert.ThrowsAsync<ArgumentException>(() => StoredFiles.SaveAsync("UseDevelopmentStorage=true", "../escape.txt", new MemoryStream([1])));
+        await Assert.ThrowsAsync<ArgumentException>(() => StoredFiles.SaveAsync("UseDevelopmentStorage=true", "runs//0001.json", new MemoryStream([1])));
+    }
+
+    [Fact]
+    public async Task Only_blob_locations_are_opened()
+    {
+        await Assert.ThrowsAsync<InvalidOperationException>(() => StoredFiles.OpenReadAsync("UseDevelopmentStorage=true", "C:/data/files/escape.txt"));
     }
 }

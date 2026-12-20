@@ -1,9 +1,5 @@
-using System.Text.RegularExpressions;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Infrastructure;
-using Microsoft.EntityFrameworkCore.Storage;
-using Npgsql;
 
 namespace Eisenberg.Data;
 
@@ -91,73 +87,6 @@ public sealed class EisenbergDb(DbContextOptions<EisenbergDb> options) : DbConte
         modelBuilder.Entity<AdminNoticeRow>().HasIndex(n => n.CreatedAt);
         modelBuilder.Entity<RecordsChange>().HasIndex(c => new { c.OrganizationId, c.Id });
         modelBuilder.Entity<AuditEntry>().HasIndex(a => a.At);
-    }
-}
-
-public static class Schema
-{
-    // Any constant works; it only has to be the same in api and worker.
-    private const long LockKey = 0x45495345_4E424552;
-
-    /// <summary>
-    /// Creates the database when it is missing, then creates every missing table, index and column.
-    /// api and worker both call this on start, often at the same moment, so the work runs under a
-    /// Postgres advisory lock and every statement is idempotent.
-    /// </summary>
-    public static async Task EnsureAsync(EisenbergDb db, CancellationToken cancellationToken = default)
-    {
-        var creator = db.GetService<IRelationalDatabaseCreator>();
-        if (!await creator.ExistsAsync(cancellationToken))
-        {
-            try
-            {
-                await creator.CreateAsync(cancellationToken);
-            }
-            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.DuplicateDatabase)
-            {
-                // The other service created it first.
-            }
-        }
-
-        await db.Database.OpenConnectionAsync(cancellationToken);
-        try
-        {
-            await db.Database.ExecuteSqlRawAsync($"SELECT pg_advisory_lock({LockKey})", cancellationToken);
-            try
-            {
-                await db.Database.ExecuteSqlRawAsync(Script(db), cancellationToken);
-            }
-            finally
-            {
-                await db.Database.ExecuteSqlRawAsync($"SELECT pg_advisory_unlock({LockKey})", CancellationToken.None);
-            }
-        }
-        finally
-        {
-            await db.Database.CloseConnectionAsync();
-        }
-    }
-
-    private static string Script(EisenbergDb db)
-    {
-        // The create script with every statement made idempotent, plus the columns added after a table existed.
-        var script = db.Database.GenerateCreateScript();
-        script = Regex.Replace(script, @"\bCREATE TABLE\b", "CREATE TABLE IF NOT EXISTS");
-        script = Regex.Replace(script, @"\bCREATE (UNIQUE )?INDEX\b", "CREATE ${1}INDEX IF NOT EXISTS");
-        script += """
-            ALTER TABLE "Files" ADD COLUMN IF NOT EXISTS "StatusText" text NOT NULL DEFAULT '';
-            ALTER TABLE "Instances" ADD COLUMN IF NOT EXISTS "SourcesJson" jsonb NOT NULL DEFAULT '{}';
-            ALTER TABLE "FilledForms" ADD COLUMN IF NOT EXISTS "FormAddress" text NOT NULL DEFAULT '';
-            ALTER TABLE "FilledForms" ADD COLUMN IF NOT EXISTS "RecordLabel" text NOT NULL DEFAULT '';
-            ALTER TABLE "FilledForms" ADD COLUMN IF NOT EXISTS "InstanceId" uuid NULL;
-            ALTER TABLE "SettingsMismatches" ADD COLUMN IF NOT EXISTS "HandledAt" timestamp with time zone NULL;
-            ALTER TABLE "Forms" ADD COLUMN IF NOT EXISTS "FillFrozenByProcessId" uuid NULL;
-            ALTER TABLE "Forms" ADD COLUMN IF NOT EXISTS "FillFrozenAt" timestamp with time zone NULL;
-            ALTER TABLE "Forms" ADD COLUMN IF NOT EXISTS "FillFrozenMode" text NULL;
-            ALTER TABLE "InterpretationRuns" ADD COLUMN IF NOT EXISTS "WaitingForSignInSince" timestamp with time zone NULL;
-            """;
-        // ExecuteSqlRaw treats braces as format placeholders, and jsonb defaults such as '{}' contain them.
-        return script.Replace("{", "{{").Replace("}", "}}");
     }
 }
 

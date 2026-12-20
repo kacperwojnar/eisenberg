@@ -6,9 +6,8 @@ using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
 
 /// <summary>
-/// Who is calling. With both Entra values set, a bearer token from Microsoft Entra External ID is required
-/// and its email must belong to a user. Otherwise, and only while DEVELOPMENT_AUTH is true, the
-/// X-Dev-User header selects the seeded admin or the seeded user.
+/// Who is calling. A bearer token from Microsoft Entra External ID is required, and its email must
+/// belong to a user. The API refuses to start without ENTRA_TENANT_ID and ENTRA_API_CLIENT_ID.
 /// </summary>
 static class Auth
 {
@@ -20,9 +19,6 @@ static class Auth
 
     public static bool IsUser(HttpContext http) => Current(http).Role == "user";
 
-    public static bool DevelopmentEnabled(IConfiguration config) =>
-        string.Equals(config["DEVELOPMENT_AUTH"], "true", StringComparison.OrdinalIgnoreCase);
-
     public static string NormalizeEmail(string? email) => (email ?? "").Trim().ToLowerInvariant();
 
     public static void UseEisenbergAuth(this WebApplication app) => app.Use(async (context, next) =>
@@ -33,58 +29,27 @@ static class Auth
             return;
         }
         var config = context.RequestServices.GetRequiredService<IConfiguration>();
-        var tenant = config["ENTRA_TENANT_ID"];
-        var clientId = config["ENTRA_API_CLIENT_ID"];
         var db = context.RequestServices.GetRequiredService<EisenbergDb>();
-        if (!string.IsNullOrWhiteSpace(tenant) && !string.IsNullOrWhiteSpace(clientId))
+        var header = context.Request.Headers.Authorization.ToString();
+        if (!header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
         {
-            var header = context.Request.Headers.Authorization.ToString();
-            if (!header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
-            {
-                await Refuse(context, StatusCodes.Status401Unauthorized, "Sign in.");
-                return;
-            }
-            var email = await EntraTokens.EmailAsync(header["Bearer ".Length..].Trim(), tenant, clientId, context.RequestAborted);
-            if (email is null)
-            {
-                await Refuse(context, StatusCodes.Status401Unauthorized, "The sign-in token was rejected or has expired. Sign in again.");
-                return;
-            }
-            var normalized = NormalizeEmail(email);
-            var user = await db.Users.Include(u => u.Memberships).SingleOrDefaultAsync(u => u.Email.ToLower() == normalized, context.RequestAborted);
-            if (user is null)
-            {
-                await Refuse(context, StatusCodes.Status403Forbidden, "This account is not a user of eisenberg. Ask an admin to add it.");
-                return;
-            }
-            context.Items["user"] = user;
-            await next();
+            await Refuse(context, StatusCodes.Status401Unauthorized, "Sign in.");
             return;
         }
-
-        if (!DevelopmentEnabled(config))
+        var email = await EntraTokens.EmailAsync(header["Bearer ".Length..].Trim(), config["ENTRA_TENANT_ID"]!, config["ENTRA_API_CLIENT_ID"]!, context.RequestAborted);
+        if (email is null)
         {
-            await Refuse(context, StatusCodes.Status401Unauthorized, "Entra External ID is not connected, and development login is off.");
+            await Refuse(context, StatusCodes.Status401Unauthorized, "The sign-in token was rejected or has expired. Sign in again.");
             return;
         }
-        var devEmail = context.Request.Headers["X-Dev-User"].ToString() switch
+        var normalized = NormalizeEmail(email);
+        var user = await db.Users.Include(u => u.Memberships).SingleOrDefaultAsync(u => u.Email.ToLower() == normalized, context.RequestAborted);
+        if (user is null)
         {
-            "admin" => Seed.AdminEmail,
-            "user" => Seed.UserEmail,
-            _ => null
-        };
-        if (devEmail is null)
-        {
-            await Refuse(context, StatusCodes.Status401Unauthorized, "Select the seeded admin or user.");
+            await Refuse(context, StatusCodes.Status403Forbidden, "This account is not a user of eisenberg. Ask an admin to add it.");
             return;
         }
-        var devUser = await db.Users.Include(u => u.Memberships).SingleOrDefaultAsync(u => u.Email == devEmail, context.RequestAborted);
-        if (devUser is null)
-        {
-            await Refuse(context, StatusCodes.Status401Unauthorized, "The seeded account is missing. Restart the API to seed it again.");
-            return;
-        }
-        context.Items["user"] = devUser;
+        context.Items["user"] = user;
         await next();
     });
 

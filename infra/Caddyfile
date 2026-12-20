@@ -1,0 +1,13 @@
+# One host name, one certificate. Caddy gets and renews it from Let's Encrypt on its own.
+{$SITE_HOST} {
+	encode zstd gzip
+
+	# The API, for the browser extension. The website reaches the API inside the Compose network.
+	handle_path /api/* {
+		reverse_proxy api:5000
+	}
+
+	handle {
+		reverse_proxy web:3000
+	}
+}

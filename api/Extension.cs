@@ -93,7 +93,7 @@ static class ExtensionEndpoints
             if (string.IsNullOrWhiteSpace(body.Screenshot) || string.IsNullOrWhiteSpace(body.PageLabel))
                 return Results.BadRequest("A screenshot and the text of the control are required.");
             var point = await chat.PointAsync(body.Screenshot, body.PageLabel, body.MediaType, cancellationToken);
-            return point is null ? Results.Json(new { connected = chat.IsConnected, found = false }) : Results.Json(new { connected = true, found = true, x = point.Value.X, y = point.Value.Y });
+            return point is null ? Results.Json(new { found = false }) : Results.Json(new { found = true, x = point.Value.X, y = point.Value.Y });
         });
     }
 
@@ -102,17 +102,11 @@ static class ExtensionEndpoints
 
 sealed class FoundryChatClient(IConfiguration configuration, HttpClient http, ILogger<FoundryChatClient> logger)
 {
-    public const string NotConnected = "The model is not connected.";
-
-    public bool IsConnected =>
-        !string.IsNullOrWhiteSpace(configuration["FOUNDRY_ENDPOINT"]) && !string.IsNullOrWhiteSpace(configuration["FOUNDRY_API_KEY"]);
-
     private string Deployment =>
         string.IsNullOrWhiteSpace(configuration["FOUNDRY_CHAT_DEPLOYMENT"]) ? "claude-haiku-5-5" : configuration["FOUNDRY_CHAT_DEPLOYMENT"]!;
 
     public async Task<string> ReplyAsync(string message, CancellationToken cancellationToken)
     {
-        if (!IsConnected) return NotConnected;
         var text = await SendAsync(new
         {
             model = Deployment,
@@ -125,7 +119,6 @@ sealed class FoundryChatClient(IConfiguration configuration, HttpClient http, IL
 
     public async Task<(int X, int Y)?> PointAsync(string screenshot, string pageLabel, string? mediaType, CancellationToken cancellationToken)
     {
-        if (!IsConnected) return null;
         var type = mediaType is "image/png" or "image/jpeg" or "image/webp" ? mediaType : "image/jpeg";
         var label = pageLabel.Length > 300 ? pageLabel[..300] : pageLabel;
         var text = await SendAsync(new

@@ -1,27 +1,17 @@
-export type DevRole = "admin" | "user";
-export type AuthMode = "development" | "entra" | "none";
-export type AuthConfig = { mode: AuthMode; tenantId?: string; clientId?: string };
-export type Me = { id: string; email: string; role: DevRole; organizationIds: string[] };
+export type Role = "admin" | "user";
+export type AuthConfig = { tenantId: string; clientId: string };
+export type Me = { id: string; email: string; role: Role; organizationIds: string[] };
 
 const tokenKey = "eisenberg-token";
-const roleKey = "eisenberg-dev-user";
-
-export function devRole(): DevRole {
-  if (typeof window === "undefined") return "user";
-  return localStorage.getItem(roleKey) === "admin" ? "admin" : "user";
-}
-
-export function setDevRole(role: DevRole) {
-  localStorage.setItem(roleKey, role);
-}
 
 let authConfig: Promise<AuthConfig> | null = null;
 
-/** How the API signs people in. Asked once per page load. */
+/** The Entra External ID tenant and app registration the API accepts. Asked once per page load. */
 export function authConfiguration(): Promise<AuthConfig> {
-  authConfig ??= fetch("/backend/auth")
-    .then((response) => (response.ok ? response.json() : { mode: "none" }))
-    .catch(() => ({ mode: "none" }) as AuthConfig);
+  authConfig ??= fetch("/backend/auth").then(async (response) => {
+    if (!response.ok) throw new Error("The website cannot reach the API.");
+    return (await response.json()) as AuthConfig;
+  });
   return authConfig;
 }
 
@@ -54,13 +44,9 @@ export function storeSignInToken(token: string) {
 export async function signOut() {
   const config = await authConfiguration();
   sessionStorage.removeItem(tokenKey);
-  if (config.mode === "entra" && config.tenantId) {
-    const url = new URL(`https://${config.tenantId}.ciamlogin.com/${config.tenantId}/oauth2/v2.0/logout`);
-    url.searchParams.set("post_logout_redirect_uri", window.location.origin + "/login");
-    window.location.href = url.toString();
-    return;
-  }
-  window.location.href = "/";
+  const url = new URL(`https://${config.tenantId}.ciamlogin.com/${config.tenantId}/oauth2/v2.0/logout`);
+  url.searchParams.set("post_logout_redirect_uri", window.location.origin + "/login");
+  window.location.href = url.toString();
 }
 
 function apiUrl(path: string) {
@@ -69,14 +55,13 @@ function apiUrl(path: string) {
 
 function headers(): Record<string, string> {
   const token = signInToken();
-  return token ? { Authorization: `Bearer ${token}` } : { "X-Dev-User": devRole() };
+  return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-/** Signed in with Entra, the token ran out: start the sign-in again instead of showing errors. */
+/** The sign-in token ran out: start the sign-in again instead of showing errors. */
 async function handleUnauthorized(response: Response) {
   if (response.status !== 401 || typeof window === "undefined") return;
-  const config = await authConfiguration();
-  if (config.mode === "entra" && window.location.pathname !== "/login") {
+  if (window.location.pathname !== "/login") {
     sessionStorage.removeItem(tokenKey);
     window.location.href = "/login";
   }
@@ -149,6 +134,11 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const type = response.headers.get("content-type") || "";
   if (!type.includes("json")) return undefined as T;
   return (await response.json()) as T;
+}
+
+/** Archives a form: the worker stops its queued runs. */
+export function archiveForm(id: string): Promise<unknown> {
+  return api(`/admin/forms/${id}/archive`, { method: "POST" });
 }
 
 /** Runs an action and turns its error into a sentence for the page. */
