@@ -74,6 +74,17 @@ static class ActivityEndpoints
             return Results.Json(new { waiting, failed, settings, formChanges = changes, processes, notices, failedFiles });
         });
 
+        // Records of a model that is no longer published are kept until an admin removes them.
+        app.MapPost("/admin/records/retire", async (HttpContext http, EisenbergDb db) =>
+        {
+            if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var published = await db.Forms.Where(f => f.PublishedModelId != null && f.ArchivedAt == null).Select(f => f.PublishedModelId!.Value).ToListAsync();
+            var old = await db.Instances.Where(instance => !published.Contains(instance.ModelId)).ToListAsync();
+            db.Instances.RemoveRange(old);
+            await db.SaveChangesAsync();
+            return Results.Json(new { removed = old.Count });
+        });
+
         app.MapGet("/admin/audit", async (int? take, HttpContext http, EisenbergDb db) =>
         {
             if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);

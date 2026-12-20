@@ -74,7 +74,8 @@ static class DirectoryEndpoints
                 u.Role,
                 u.Disabled,
                 u.ContentUnderstandingEnabled,
-                organizationIds = u.Memberships.Select(m => m.OrganizationId)
+                organizationIds = u.Memberships.Select(m => m.OrganizationId),
+                memberships = u.Memberships.Select(m => new { m.OrganizationId, m.CanUpload, m.CanEdit, m.CanFill })
             }));
         });
 
@@ -122,6 +123,18 @@ static class DirectoryEndpoints
             var membership = await db.Memberships.SingleOrDefaultAsync(m => m.UserId == id && m.OrganizationId == organizationId);
             if (membership is null) return Results.NotFound();
             db.Memberships.Remove(membership);
+            await db.SaveChangesAsync();
+            return Results.NoContent();
+        });
+
+        app.MapPut("/users/{id:guid}/organizations/{organizationId:guid}", async (Guid id, Guid organizationId, AccessBody body, HttpContext http, EisenbergDb db) =>
+        {
+            if (!Auth.IsAdmin(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var membership = await db.Memberships.SingleOrDefaultAsync(m => m.UserId == id && m.OrganizationId == organizationId);
+            if (membership is null) return Results.NotFound();
+            membership.CanUpload = body.CanUpload;
+            membership.CanEdit = body.CanEdit;
+            membership.CanFill = body.CanFill;
             await db.SaveChangesAsync();
             return Results.NoContent();
         });
@@ -279,4 +292,5 @@ sealed record TextBody(string? Text);
 sealed record EnabledBody(bool Enabled);
 sealed record OptionalEnabledBody(bool? Enabled);
 sealed record DisabledBody(bool Disabled);
+sealed record AccessBody(bool CanUpload, bool CanEdit, bool CanFill);
 sealed record MismatchBody(Guid OrganizationId, string? Text);

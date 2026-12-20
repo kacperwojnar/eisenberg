@@ -165,6 +165,32 @@ static class ReinterpretationEndpoints
                 : await db.RecordsChanges.Where(c => organizationIds.Contains(c.OrganizationId)).MaxAsync(c => (long?)c.Id) ?? 0;
             return Results.Json(new { latest, changes = changes.Select(c => new { c.Id, c.OrganizationId, c.FormId, c.ModelId, c.Reason, c.ChangedAt }) });
         });
+
+        // The records page listens here instead of asking every few seconds. The website proxy streams this response.
+        app.MapGet("/records-changes/stream", async (HttpContext http, EisenbergDb db, CancellationToken cancellationToken) =>
+        {
+            var user = Auth.Current(http);
+            if (user.Role != "user")
+            {
+                http.Response.StatusCode = StatusCodes.Status403Forbidden;
+                return;
+            }
+            var organizationIds = user.Memberships.Select(m => m.OrganizationId).ToArray();
+            http.Response.Headers.ContentType = "text/event-stream";
+            http.Response.Headers.CacheControl = "no-cache";
+            var latest = await db.RecordsChanges.Where(c => organizationIds.Contains(c.OrganizationId)).MaxAsync(c => (long?)c.Id, cancellationToken) ?? 0;
+            await http.Response.WriteAsync($"data: {latest}\n\n", cancellationToken);
+            await http.Response.Body.FlushAsync(cancellationToken);
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
+                var next = await db.RecordsChanges.Where(c => organizationIds.Contains(c.OrganizationId) && c.Id > latest).MaxAsync(c => (long?)c.Id, cancellationToken);
+                if (next is null) continue;
+                latest = next.Value;
+                await http.Response.WriteAsync($"data: {latest}\n\n", cancellationToken);
+                await http.Response.Body.FlushAsync(cancellationToken);
+            }
+        });
     }
 
     private static object Summary(ReinterpretationState p) => new

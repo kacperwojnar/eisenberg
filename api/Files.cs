@@ -72,7 +72,7 @@ static class FileEndpoints
             var form = await request.ReadFormAsync();
             if (!Guid.TryParse(form["organizationId"], out var organizationId))
                 return Results.BadRequest("organizationId is required.");
-            if (!user.Memberships.Any(m => m.OrganizationId == organizationId))
+            if (!Access.CanUpload(user, organizationId))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             var uploaded = form.Files.FirstOrDefault();
             if (uploaded is null) return Results.BadRequest("A file is required.");
@@ -118,7 +118,7 @@ static class FileEndpoints
             if (user.Role != "user") return Results.StatusCode(StatusCodes.Status403Forbidden);
             var file = await db.Files.SingleOrDefaultAsync(f => f.Id == id);
             if (file is null) return Results.NotFound();
-            if (!user.Memberships.Any(m => m.OrganizationId == file.OrganizationId) || file.UploadedByUserId != user.Id)
+            if (!Access.CanUpload(user, file.OrganizationId) || file.UploadedByUserId != user.Id)
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             // The row and the message commit together; the worker then clears the index and rebuilds the records.
             db.Files.Remove(file);
